@@ -10,6 +10,7 @@ import {
   evaluateAndRecordAdaptiveTtl,
   getRecentEarlyEvictionNotice,
   getProfileCalibrationSummary,
+  resetProfileCalibration,
 } from '../../lib/adaptive-ttl.mjs';
 import { buildHudStatsSummary } from '../../lib/stats.mjs';
 import { resolveTierCompactIdleSec } from '../../lib/policy.mjs';
@@ -29,18 +30,20 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HUD_VERSION = '2.1.3';
+const HUD_VERSION = '2.2.0';
 const HUD_CLIENT_SOURCE = fs.readFileSync(path.join(__dirname, 'hud-client.js'), 'utf8');
 const UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const ALLOWED_HUD_EVENTS = new Set([
   'auto_compact_fg',
   'auto_compact_detour',
   'fg_keepalive',
+  'bg_keepalive_detour',
   'manual_compact',
   'focus_compact',
   'compact_cancelled',
   'detour_failed',
   'detour_skipped',
+  'reset_ttl_profile',
 ]);
 
 function logLine(msg) {
@@ -270,6 +273,11 @@ export function buildConversationSnapshot(
     },
     totalContextTokens: stats.totalContextTokens,
     contextCapTokens: cap,
+    turnInvocations: stats.turnInvocations || 0,
+    turnWorkNetTokens: stats.turnWorkNetTokens || 0,
+    turnCacheReadTokens: stats.turnCacheReadTokens || 0,
+    turnColdRefillTokens: stats.turnColdRefillTokens || 0,
+    turnNetTokenBudget: Number(effectiveConfig.softTokenBudget?.turnNetTokenBudget) || 400_000,
     isPostCompactEstimate: Boolean(stats.isPostCompactEstimate),
     lastCompactedAtMs: stats.lastCompactedAtMs,
     lastPlannerAtMs: stats.lastPlannerAtMs,
@@ -362,6 +370,7 @@ async function runDaemon() {
   const loggedNotInSidebarEpochs = new Set();
   const lastBgSendAt = new Map();
   const detourCooldownUntil = new Map();
+  const unsupportedAgentApiModels = new Set();
   let latestEvaluatedBgItems = [];
   let latestBgSummary = { monitoredCount: 0, needsCompactCount: 0, keptAliveCount: 0, items: [] };
   let cachedStatsSummary = null;
@@ -387,6 +396,15 @@ async function runDaemon() {
       const name = String(ev?.event || '');
       if (!ALLOWED_HUD_EVENTS.has(name)) continue;
       const nowMs = Date.now();
+      if (name === 'reset_ttl_profile') {
+        const pid = String(ev.profileId || '').trim();
+        if (pid) {
+          const r = resetProfileCalibration(pid, { dataDir, nowMs });
+          logLine(`HUD reset_ttl_profile profileId=${pid} ok=${r.ok} resetIds=${(r.resetIds || []).join(',')}`);
+          recorded += 1;
+        }
+        continue;
+      }
       const cid = String(ev.conversationId || '');
       const row = {
         ts: ev.ts || new Date(nowMs).toISOString(),
@@ -417,7 +435,7 @@ async function runDaemon() {
         detourCooldownUntil.set(cid, nowMs + effCooldownSec * 1000);
         if (row.epochKey) detourCooldownUntil.set(row.epochKey, nowMs + effCooldownSec * 1000);
       }
-      if (name === 'auto_compact_detour' && cid) {
+      if ((name === 'auto_compact_detour' || name === 'bg_keepalive_detour') && cid) {
         detourCooldownUntil.delete(cid);
       }
     }
@@ -487,6 +505,7 @@ async function runDaemon() {
           fgVisibleIds,
           fgHiddenIds,
           autoPrefs,
+          unsupportedAgentApiModels,
         });
         if (item) evaluated.push(item);
       }
@@ -602,7 +621,11 @@ async function runDaemon() {
             isMinimizedFg: item.isMinimizedFg,
           });
         } else {
-          if (!/unknown model/i.test(String(res.reason || ''))) {
+          if (/unknown model/i.test(String(res.reason || ''))) {
+            // Remember unsupported model (e.g. Orchestrator internal sub-model) so next scan falls back to 1s UI detour keepalive
+            unsupportedAgentApiModels.add(targetModel.toLowerCase());
+            logLine(`Background ${kind} model "${targetModel}" not accepted by agentapi; switching to UI detour keepalive fallback`);
+          } else {
             sentBgEpochs.delete(actionEpoch);
           }
           logLine(`Background ${kind} failed for ${item.conversationId.slice(0, 8)} (model=${targetModel}): ${res.reason}`);

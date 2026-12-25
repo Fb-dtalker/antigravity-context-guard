@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const HUD_VERSION = '2.1.3';
+  const HUD_VERSION = '2.2.0';
   const G = root || (typeof globalThis !== 'undefined' ? globalThis : window);
   if (!G || !G.document) return;
   const doc = G.document;
@@ -218,6 +218,150 @@
 .cg-btn[data-cancel="1"] {
   border-color: rgba(248, 113, 113, 0.65);
   color: var(--cg-danger);
+}
+.cg-btn[data-suggest="1"] {
+  border-color: rgba(245, 158, 11, 0.72);
+  color: var(--cg-warn);
+  background: rgba(245, 158, 11, 0.14);
+}
+.cg-left {
+  cursor: pointer;
+}
+.cg-stats-panel {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  min-width: 316px;
+  max-width: 386px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--cg-border);
+  background: var(--cg-menu-bg);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(14px);
+  z-index: 44;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--cg-fg);
+}
+.cg-stats-panel[hidden] {
+  display: none !important;
+}
+.cg-sp-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--cg-border);
+}
+.cg-sp-title {
+  font-weight: 650;
+  font-size: 11.5px;
+}
+.cg-sp-hitbar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cg-sp-hitrow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 10.5px;
+}
+.cg-sp-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--cg-track);
+  overflow: hidden;
+}
+.cg-sp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--cg-ok);
+}
+.cg-sp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.cg-sp-card {
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--cg-border);
+  background: var(--cg-chip);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cg-sp-ck {
+  font-size: 9.5px;
+  color: var(--cg-muted);
+}
+.cg-sp-cv {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--cg-fg);
+}
+.cg-sp-cv[data-tone="ok"] { color: var(--cg-ok); }
+.cg-sp-cv[data-tone="warn"] { color: var(--cg-warn); }
+.cg-sp-turn {
+  font-size: 10px;
+  color: var(--cg-muted);
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: var(--cg-chip);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cg-sp-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cg-sp-sec-title {
+  font-size: 10px;
+  color: var(--cg-muted);
+  font-weight: 600;
+}
+.cg-sp-ttl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  padding: 2px 0;
+}
+.cg-sp-ttl-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.cg-sp-ttl-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.cg-sp-reset-btn {
+  appearance: none;
+  border: 1px solid rgba(245, 158, 11, 0.52);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--cg-warn);
+  border-radius: 5px;
+  padding: 0 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.55;
+}
+.cg-sp-reset-btn:hover {
+  background: rgba(245, 158, 11, 0.24);
 }
 .cg-bg-wrap {
   position: relative;
@@ -730,6 +874,7 @@
   let detourInProgress = false;
   let bgMenuOpen = false;
   let cmpMenuOpen = false;
+  let statsPanelOpen = false;
   let activeToastKey = '';
   let activeToastUntil = 0;
   const completedEpochs = new Set();
@@ -743,6 +888,7 @@
       conversationId: extra.conversationId ?? latestSnap?.conversationId ?? getConversationId() ?? '',
       title: extra.title ?? '',
       model: extra.model ?? latestSnap?.model ?? '',
+      profileId: extra.profileId ?? '',
       totalContextTokens: Number(extra.totalContextTokens ?? latestSnap?.totalContextTokens ?? 0) || 0,
       contextPct: Number(extra.contextPct ?? (latestSnap?.contextCapTokens ? Math.round(((latestSnap.totalContextTokens || 0) / latestSnap.contextCapTokens) * 100) : 0)) || 0,
       tier: extra.tier ?? '',
@@ -780,6 +926,7 @@
   let bgWrapEl, bgBadgeEl, bgMenuEl;
   let cmpWrapEl, compactBtn, compactCaretBtn, cmpMenuEl, cmpCustomInput;
   let toastEl, toastTxtEl, toastCloseBtn;
+  let statsPanelEl;
   let autoBtn;
 
   // Custom Glassmorphic Popover Tooltip controller (WCAG 1.4.13: dismissible, hoverable, persistent)
@@ -932,7 +1079,7 @@
   }
 
   function showTipFor(triggerEl, builderFn) {
-    if (destroyed || bgMenuOpen || cmpMenuOpen) return;
+    if (destroyed || bgMenuOpen || cmpMenuOpen || statsPanelOpen) return;
     const spec = safe(() => builderFn());
     if (!spec) {
       hideTipNow();
@@ -1009,6 +1156,13 @@
     const actionMin = Math.round(actionAtSec / 60);
     const modMin = Math.round((Number(profile.compactIdleModerateSec) || 600) / 60);
     const heavyMin = Math.round((Number(profile.compactIdleHeavySec) || 300) / 60);
+    const compactModSec = Number(profile.compactIdleModerateSec) || 600;
+    const compactHeavySec = Number(profile.compactIdleHeavySec) || 300;
+    const minKeepWarm = Number(snap.minKeepWarmTokens) || 30_000;
+    const curPings = Number(snap.consecutiveKeepAlivePings) || 0;
+    const maxPings = Number(snap.maxKeepWarmPings) || 2;
+    const autoOn = isAutoEnabled(snap);
+    const idleCompactEnabled = snap.idleAutoCompactEnabled !== false;
     const cal = profile.calibration || null;
     const stSum = snap.statsSummary || null;
 
@@ -1017,13 +1171,18 @@
     const driftSec = lastSnapshotReceivedAt > 0 ? Math.max(0, (nowMs - lastSnapshotReceivedAt) / 1000) : 0;
     const idleSec = snap.lastPlannerAtMs ? Math.max(0, (nowMs - snap.lastPlannerAtMs) / 1000) : (Number(snap.idleSec || 0) + driftSec);
     const remainingSec = Math.max(0, expirySec - idleSec);
+    const isExpired = !streaming && idleSec >= expirySec;
+    const tier = ratio >= (Number(snap.heavyCompactContextRatio) || 0.70)
+      ? 'heavy'
+      : (ratio >= (Number(snap.autoCompactContextRatio) || 0.40) ? 'moderate' : 'light');
+    const compactTriggerSec = tier === 'heavy' ? compactHeavySec : compactModSec;
 
     let cacheStatusText = `失效倒计时中（剩余 ${formatMMSS(remainingSec)}）`;
     let cacheStatusTone = 'ok';
     if (streaming) {
       cacheStatusText = '生成中（本轮结束后重新倒计时）';
       cacheStatusTone = '';
-    } else if (idleSec >= expirySec) {
+    } else if (isExpired) {
       cacheStatusText = `已失效（空闲 ${formatMMSS(idleSec)}，超出 ${expiryMin}m）`;
       cacheStatusTone = 'cold';
     } else if (idleSec >= actionAtSec || remainingSec <= Math.max(45, expirySec * 0.15)) {
@@ -1034,6 +1193,37 @@
       cacheStatusTone = 'warn';
     }
 
+    let nextActionText = '';
+    let nextActionTone = '';
+    if (!autoOn) {
+      nextActionText = '已暂停自动守护（点击 AUTO 开启）';
+      nextActionTone = 'warn';
+    } else if (streaming) {
+      nextActionText = '本轮结束后开始计时';
+    } else if (isExpired) {
+      nextActionText = '已停用自动触发（避免冷重灌）';
+      nextActionTone = 'cold';
+    } else if (snap.isPostCompactEstimate) {
+      nextActionText = '已压缩就绪，等待新对话';
+      nextActionTone = 'ok';
+    } else if (idleCompactEnabled && tier !== 'light') {
+      const leftCmp = Math.max(0, Math.ceil(compactTriggerSec - idleSec));
+      nextActionText = leftCmp > 0
+        ? `${formatMMSS(leftCmp)} 后自动裸 /compact`
+        : '条件已满，即将自动 /compact';
+      nextActionTone = leftCmp > 0 ? 'warn' : 'danger';
+    } else if (total < minKeepWarm) {
+      nextActionText = `上下文 < ${formatK(minKeepWarm)}，无需保活`;
+    } else if (curPings >= maxPings) {
+      nextActionText = `已达保活上限 ${curPings}/${maxPings}，不再自动触发`;
+    } else {
+      const leftPing = Math.max(0, Math.ceil(actionAtSec - idleSec));
+      nextActionText = leftPing > 0
+        ? `${formatMMSS(leftPing)} 后自动保活 (${curPings + 1}/${maxPings})`
+        : `即将自动保活 (${curPings + 1}/${maxPings})`;
+      nextActionTone = 'ok';
+    }
+
     const rows = [
       {
         k: '缓存状态',
@@ -1041,10 +1231,30 @@
         tone: cacheStatusTone,
       },
       {
+        k: '下一步自动',
+        v: nextActionText,
+        tone: nextActionTone,
+      },
+      {
         k: '当前上下文',
         v: `${snap.isPostCompactEstimate ? '约 ' : ''}${formatK(total)} / ${formatK(cap)} (${(ratio * 100).toFixed(1)}%)`,
         tone: ratio >= 0.70 ? 'danger' : (ratio >= 0.40 ? 'warn' : 'ok'),
       },
+    ];
+
+    const turnInv = Number(snap.turnInvocations) || 0;
+    const turnNet = Number(snap.turnWorkNetTokens) || 0;
+    const turnBudget = Number(snap.turnNetTokenBudget) || 400_000;
+    const turnCr = Number(snap.turnCacheReadTokens) || 0;
+    if (turnInv > 0 && turnNet > 0) {
+      rows.push({
+        k: '本轮净耗',
+        v: `${formatK(turnNet)} / ${formatK(turnBudget)}（${turnInv} 步 · 缓存读 ${formatK(turnCr)}）`,
+        tone: turnNet >= turnBudget * 0.75 ? 'warn' : '',
+      });
+    }
+
+    rows.push(
       {
         k: '失效时间线',
         v: cal?.isCalibrated
@@ -1056,25 +1266,25 @@
         k: '自动压缩',
         v: `≥${heavyPct}% 闲 ${heavyMin}m ｜ ${modPct}~${heavyPct}% 闲 ${modMin}m`,
       },
-      {
-        k: `<${modPct}% 保活`,
-        v: `临近 ${actionMin}m 保活（已用 ${snap.consecutiveKeepAlivePings || 0}/${snap.maxKeepWarmPings || 2}）`,
-      },
-    ];
+    );
+
     if (stSum) {
       const hitTxt = stSum.overallCacheHitRate !== null && stSum.overallCacheHitRate !== undefined
         ? `命中 ${Math.round(stSum.overallCacheHitRate * 100)}%`
         : '';
+      const savedTxt = stSum.estimatedSavedRefillTokens > 0 ? `省 ${formatK(stSum.estimatedSavedRefillTokens)}` : '';
       rows.push({
         k: `近 ${stSum.windowDays || 7} 天战绩`,
-        v: [`压缩 ${stSum.autoCompactTotal + (stSum.manualAndFocusCompactTotal || 0)}`, `保活 ${stSum.keepAliveTotal || 0}`, hitTxt].filter(Boolean).join(' · '),
+        v: [`压缩 ${stSum.autoCompactTotal + (stSum.manualAndFocusCompactTotal || 0)}`, `保活 ${stSum.keepAliveTotal || 0}`, hitTxt, savedTxt].filter(Boolean).join(' · '),
         tone: 'ok',
       });
     }
-    let footText = `Context Guard v${HUD_VERSION} · 按 Esc 可随时收起浮卡`;
+    let footText = `点击左侧条展开 7 天战报与校准管理 · v${HUD_VERSION}`;
     if (snap.isPostCompactEstimate) {
       footText = '刚完成 /compact，精确上下文体积将在下轮刷新。';
-    } else if (!streaming && idleSec >= expirySec) {
+    } else if (isExpired && tier !== 'light') {
+      footText = '⚠️ 重上下文缓存已失效！换话题建议新开对话，继续原任务建议先点 /compact。';
+    } else if (isExpired) {
       footText = '缓存已失效，下次发消息将重新加载上下文；如切换话题建议新开对话。';
     }
     return {
@@ -1116,7 +1326,9 @@
     const rows = (bg.items || []).slice(0, 5).map((item) => {
       const tag = item.needsCompact
         ? (item.detourState === 'not-in-sidebar' ? '跨窗待压' : (item.detourState === 'cooldown' ? '冷却中' : '排队自动压缩'))
-        : `保活 ${item.pings}/${item.maxPings}`;
+        : (item.needsDetourKeepAlive
+          ? (item.detourState === 'not-in-sidebar' ? '跨窗待保活' : (item.detourState === 'cooldown' ? '冷却中' : '排队闪切保活'))
+          : `保活 ${item.pings}/${item.maxPings}`);
       return {
         k: item.title.slice(0, 18),
         v: `${item.contextPct}% · 倒计时 ${formatMMSS(item.remainingSec)} · ${tag}`,
@@ -1178,6 +1390,152 @@
   function closeCmpMenu() {
     cmpMenuOpen = false;
     if (cmpMenuEl) cmpMenuEl.hidden = true;
+  }
+
+  function closeStatsPanel() {
+    statsPanelOpen = false;
+    if (statsPanelEl) statsPanelEl.hidden = true;
+  }
+
+  function renderStatsPanel(snap) {
+    if (!statsPanelEl) return;
+    if (!statsPanelOpen) {
+      statsPanelEl.hidden = true;
+      return;
+    }
+    const st = snap?.statsSummary || null;
+    statsPanelEl.textContent = '';
+
+    const hdr = doc.createElement('div');
+    hdr.className = 'cg-sp-hdr';
+    const title = doc.createElement('span');
+    title.className = 'cg-sp-title';
+    title.textContent = `📊 近 ${st?.windowDays || 7} 天缓存战报与校准管理`;
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'cg-toast-close';
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', '关闭战报面板');
+    closeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeStatsPanel();
+    });
+    hdr.append(title, closeBtn);
+    statsPanelEl.appendChild(hdr);
+
+    // Overall cache hit-rate bar
+    const hitRate = st?.overallCacheHitRate;
+    const hitPct = hitRate !== null && hitRate !== undefined ? Math.round(hitRate * 1000) / 10 : null;
+    const hitWrap = doc.createElement('div');
+    hitWrap.className = 'cg-sp-hitbar';
+    const hitRow = doc.createElement('div');
+    hitRow.className = 'cg-sp-hitrow';
+    const hLeft = doc.createElement('span');
+    hLeft.textContent = `综合命中率 ${hitPct !== null ? `${hitPct.toFixed(1)}%` : '暂无'}（${st?.turnsCount || 0} 轮）`;
+    const hRight = doc.createElement('span');
+    hRight.style.color = 'var(--cg-muted)';
+    hRight.textContent = `缓存读 ${formatK(st?.totalCacheReadTokens || 0)}`;
+    hitRow.append(hLeft, hRight);
+    const track = doc.createElement('div');
+    track.className = 'cg-sp-track';
+    const fill = doc.createElement('div');
+    fill.className = 'cg-sp-fill';
+    fill.style.width = `${hitPct !== null ? Math.max(0, Math.min(100, hitPct)) : 0}%`;
+    track.appendChild(fill);
+    hitWrap.append(hitRow, track);
+    statsPanelEl.appendChild(hitWrap);
+
+    // Key metrics grid
+    const grid = doc.createElement('div');
+    grid.className = 'cg-sp-grid';
+    const cards = [
+      { k: '估算省下冷重灌', v: formatK(st?.estimatedSavedRefillTokens || 0), tone: 'ok' },
+      { k: '自动 / 手动压缩', v: `${st?.autoCompactTotal || 0} / ${st?.manualAndFocusCompactTotal || 0}`, tone: '' },
+      { k: '保活护航次数', v: `${st?.keepAliveTotal || 0} 次`, tone: 'ok' },
+    ];
+    for (const c of cards) {
+      const card = doc.createElement('div');
+      card.className = 'cg-sp-card';
+      const ck = doc.createElement('span');
+      ck.className = 'cg-sp-ck';
+      ck.textContent = c.k;
+      const cv = doc.createElement('span');
+      cv.className = 'cg-sp-cv';
+      if (c.tone) cv.setAttribute('data-tone', c.tone);
+      cv.textContent = c.v;
+      card.append(ck, cv);
+      grid.appendChild(card);
+    }
+    statsPanelEl.appendChild(grid);
+
+    // Current turn spend breakdown
+    if (snap?.hasData && (Number(snap.turnInvocations) || 0) > 0) {
+      const turnEl = doc.createElement('div');
+      turnEl.className = 'cg-sp-turn';
+      const tL = doc.createElement('span');
+      tL.textContent = `本轮净耗 ${formatK(snap.turnWorkNetTokens || 0)} / ${formatK(snap.turnNetTokenBudget || 400000)}`;
+      const tR = doc.createElement('span');
+      tR.textContent = `${snap.turnInvocations} 步 · 缓存读 ${formatK(snap.turnCacheReadTokens || 0)}`;
+      turnEl.append(tL, tR);
+      statsPanelEl.appendChild(turnEl);
+    }
+
+    // Per-model TTL calibration section with one-click reset
+    const profiles = Array.isArray(st?.modelTtlProfiles) ? st.modelTtlProfiles : [];
+    if (profiles.length > 0) {
+      const sec = doc.createElement('div');
+      sec.className = 'cg-sp-sec';
+      const stitle = doc.createElement('div');
+      stitle.className = 'cg-sp-sec-title';
+      stitle.textContent = '各模型失效时间线（异常收紧可一键恢复默认）';
+      sec.appendChild(stitle);
+
+      for (const p of profiles) {
+        const row = doc.createElement('div');
+        row.className = 'cg-sp-ttl-row';
+        const left = doc.createElement('span');
+        left.className = 'cg-sp-ttl-left';
+        const name = doc.createElement('span');
+        name.textContent = p.label || p.id;
+        left.appendChild(name);
+        if (p.isCalibrated) {
+          const badge = doc.createElement('span');
+          badge.className = 'cg-cal-tag';
+          badge.textContent = '实测';
+          left.appendChild(badge);
+        }
+
+        const right = doc.createElement('span');
+        right.className = 'cg-sp-ttl-right';
+        const meta = doc.createElement('span');
+        meta.style.color = p.isCalibrated ? 'var(--cg-warn)' : 'var(--cg-muted)';
+        const expMin = Math.round((Number(p.expirySec) || 1560) / 60);
+        const defMin = Math.round((Number(p.defaultExpirySec) || expMin * 60) / 60);
+        meta.textContent = p.isCalibrated ? `${expMin}m（默认 ${defMin}m）` : `${expMin}m 默认`;
+        right.appendChild(meta);
+
+        if (p.isCalibrated) {
+          const rBtn = doc.createElement('button');
+          rBtn.type = 'button';
+          rBtn.className = 'cg-sp-reset-btn';
+          rBtn.textContent = '恢复默认';
+          rBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            emitTelemetry('reset_ttl_profile', { profileId: p.id });
+            flashStatus(`✓ 已重置 ${p.label || p.id} 失效线为默认 ${defMin}m`, 4500);
+            closeStatsPanel();
+          });
+          right.appendChild(rBtn);
+        }
+        row.append(left, right);
+        sec.appendChild(row);
+      }
+      statsPanelEl.appendChild(sec);
+    }
+
+    statsPanelEl.hidden = false;
   }
 
   async function runManualCompact({ instruction = '', presetId = 'bare', focused = false } = {}) {
@@ -1311,13 +1669,15 @@
   }
 
   /**
-   * Performs a ~1.1s background detour to auto-compact an idle heavy switched-away
-   * conversation with bare `/compact` (Compact-and-Stop) and immediately switches back.
+   * Performs a ~1.1s background detour to either auto-compact (`compact`) or
+   * Orchestrator-fallback keep-alive (`keepalive`) a switched-away conversation,
+   * preserving its native UI model selector, then immediately switches back.
    */
   async function executeDetourCompact(target) {
     if (!target?.conversationId || actionBusy) return { ok: false, reason: 'busy' };
     const origCid = getConversationId();
     if (!origCid || origCid === target.conversationId) return { ok: false, reason: 'same-session' };
+    const kind = target.detourKind === 'keepalive' ? 'keepalive' : 'compact';
 
     const activityAtStart = lastGlobalActivityAt;
     actionBusy = true;
@@ -1365,8 +1725,12 @@
         return { ok: false, reason: 'user-interrupted' };
       }
 
-      // Always send bare `/compact` (Compact-and-Stop) on background detour!
-      const res = await submitCompactCommand({ requireEmpty: true, instruction: '' });
+      const res = kind === 'keepalive'
+        ? await submitKeepWarmPrompt(
+            latestSnap?.keepWarmPrompt || '[cache-keepalive] 仅回复 ok，不要调用任何工具。',
+            { requireEmpty: true },
+          )
+        : await submitCompactCommand({ requireEmpty: true, instruction: '' });
       if (res.ok) {
         await sleep(450);
       }
@@ -1465,10 +1829,23 @@
     hitEl.textContent = '';
 
     leftEl.append(meter, sep1, ttlEl, calTagEl, hitEl);
+    leftEl.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      hideTipNow();
+      closeBgMenu();
+      closeCmpMenu();
+      statsPanelOpen = !statsPanelOpen;
+      renderStatsPanel(latestSnap);
+    });
     bindGlassTip(meter, buildMainStatusTipSpec);
     bindGlassTip(ttlEl, buildMainStatusTipSpec);
     bindGlassTip(hitEl, buildMainStatusTipSpec);
     bindGlassTip(calTagEl, buildCalTagTipSpec, { delayMs: 120 });
+
+    statsPanelEl = doc.createElement('div');
+    statsPanelEl.className = 'cg-stats-panel';
+    statsPanelEl.hidden = true;
 
     const right = doc.createElement('div');
     right.className = 'cg-right';
@@ -1603,7 +1980,7 @@
     });
 
     right.append(bannerEl, bgWrapEl, cmpWrapEl, autoBtn);
-    el.append(toastEl, leftEl, right);
+    el.append(toastEl, statsPanelEl, leftEl, right);
     return el;
   }
 
@@ -1651,6 +2028,10 @@
         else if (item.detourState === 'cooldown') statusTxt = '绕道冷却中';
         else if (item.detourCompactEligible) statusTxt = '排队自动压';
         else statusTxt = '≥40%待压';
+      } else if (item.needsDetourKeepAlive) {
+        if (item.detourState === 'not-in-sidebar') statusTxt = '跨窗待保活';
+        else if (item.detourState === 'cooldown') statusTxt = '绕道冷却中';
+        else statusTxt = '排队闪切保活';
       } else {
         statusTxt = item.tier === 'heavy'
           ? '≥70%·5m压'
@@ -1727,6 +2108,7 @@
       clearGraceBanner();
       closeBgMenu();
       closeCmpMenu();
+      closeStatsPanel();
       statusFlashText = '';
       statusFlashUntil = 0;
     }
@@ -1839,6 +2221,12 @@
       }
     }
 
+    if (compactBtn) {
+      const suggestCompact = isExpired && tier !== 'light' && !snap.isPostCompactEstimate;
+      if (suggestCompact) compactBtn.setAttribute('data-suggest', '1');
+      else compactBtn.removeAttribute('data-suggest');
+    }
+
     autoBtn.setAttribute('data-on', autoOn ? '1' : '0');
     autoBtn.textContent = autoOn ? 'AUTO ON' : 'AUTO OFF';
 
@@ -1901,7 +2289,7 @@
       !completedEpochs.has(detourKey) &&
       nowMs >= detourBlockedUntil
     ) {
-      desiredType = 'bg-detour-compact';
+      desiredType = dt.detourKind === 'keepalive' ? 'bg-detour-keepalive' : 'bg-detour-compact';
       desiredKey = detourKey;
       desiredGraceSec = Number(snap.detourGraceSeconds) || 5;
       detourTarget = dt;
@@ -1921,6 +2309,8 @@
           bannerTxtEl.textContent = `${leftGrace}s 后自动 /compact`;
         } else if (desiredType === 'fg-keepalive') {
           bannerTxtEl.textContent = `${leftGrace}s 后自动保活 (${curPings + 1}/${maxPings})`;
+        } else if (desiredType === 'bg-detour-keepalive') {
+          bannerTxtEl.textContent = `${leftGrace}s 后后台保活「${graceTargetTitle.slice(0, 14)}」(${detourTarget?.pingNumber || 1}/${detourTarget?.maxPings || 2})`;
         } else {
           bannerTxtEl.textContent = `${leftGrace}s 后后台压缩「${graceTargetTitle.slice(0, 14)}」(${detourTarget?.contextPct || 0}%)`;
         }
@@ -1930,11 +2320,12 @@
         const runTarget = detourTarget;
         clearGraceBanner();
 
-        if (runType === 'bg-detour-compact' && runTarget) {
+        if ((runType === 'bg-detour-compact' || runType === 'bg-detour-keepalive') && runTarget) {
+          const isKa = runType === 'bg-detour-keepalive';
           executeDetourCompact(runTarget).then((res) => {
             if (res.ok) {
               localRetryAfterMs.delete(desiredKey);
-              emitTelemetry('auto_compact_detour', {
+              emitTelemetry(isKa ? 'bg_keepalive_detour' : 'auto_compact_detour', {
                 conversationId: runTarget.conversationId,
                 title: runTarget.title,
                 model: runTarget.model || '',
@@ -1943,7 +2334,12 @@
                 tier: runTarget.tier || '',
                 epochKey: runTarget.epochKey || '',
               });
-              flashStatus(`✓ 已后台自动压「${runTarget.title.slice(0, 16)}」`, 6000);
+              flashStatus(
+                isKa
+                  ? `✓ 已后台保活「${runTarget.title.slice(0, 16)}」(${runTarget.pingNumber || 1}/${runTarget.maxPings || 2})`
+                  : `✓ 已后台自动压「${runTarget.title.slice(0, 16)}」`,
+                6000,
+              );
             } else {
               // Allow bounded retry after cooldown instead of permanent blacklisting
               completedEpochs.delete(desiredKey);
@@ -1959,7 +2355,7 @@
                 reason: res.reason || 'unknown',
                 epochKey: runTarget.epochKey || '',
               });
-              flashStatus(`后台压缩已跳过 (${res.reason})`, 4000);
+              flashStatus(`${isKa ? '后台保活' : '后台压缩'}已跳过 (${res.reason})`, 4000);
             }
           });
         } else {
@@ -2006,11 +2402,12 @@
       hideTipNow();
       if (bgMenuOpen) closeBgMenu();
       if (cmpMenuOpen) closeCmpMenu();
+      if (statsPanelOpen) closeStatsPanel();
     }
     // Ignore synthetic script clicks/inputs (e.g. jumpToConversation link.click() during detour)
     if (!isTrustedUserEvent(e)) return;
     lastGlobalActivityAt = Date.now();
-    if (graceActionType === 'bg-detour-compact' && graceDeadlineMs > 0) {
+    if ((graceActionType === 'bg-detour-compact' || graceActionType === 'bg-detour-keepalive') && graceDeadlineMs > 0) {
       clearGraceBanner();
       render();
     }
@@ -2044,6 +2441,9 @@
       }
       if (cmpMenuOpen && cmpWrapEl && !cmpWrapEl.contains(e?.target)) {
         closeCmpMenu();
+      }
+      if (statsPanelOpen && statsPanelEl && !statsPanelEl.contains(e?.target) && !leftEl?.contains?.(e?.target)) {
+        closeStatsPanel();
       }
     }
   }
@@ -2083,6 +2483,7 @@
       latestSnap = snapshot || null;
       lastSnapshotReceivedAt = Date.now();
       render();
+      if (statsPanelOpen) renderStatsPanel(latestSnap);
     },
     destroy() {
       if (destroyed) return;

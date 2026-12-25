@@ -19,8 +19,15 @@ import {
   loadAutoPrefs,
   saveAutoPref,
   resolveAgentApiCommand,
+  isAgentApiModelUnsupported,
 } from '../lib/bg-keeper.mjs';
-import { evaluateAndRecordAdaptiveTtl, readCalibrationStore, getProfileCalibrationSummary } from '../lib/adaptive-ttl.mjs';
+import {
+  evaluateAndRecordAdaptiveTtl,
+  readCalibrationStore,
+  getProfileCalibrationSummary,
+  getLatestCustomizationMtimeMs,
+  resetProfileCalibration,
+} from '../lib/adaptive-ttl.mjs';
 import { computeTelemetryStats, buildHudStatsSummary } from '../lib/stats.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -396,6 +403,39 @@ test('background keeper selects detour-compact at 5m/10m, never sends >=40% resc
   assert.equal(lightMin.action, 'keepalive');
   assert.equal(lightMin.isMinimizedFg, true);
 
+  // Orchestrator internal sub-model (<40% light, e.g. gemini-helium-xhigh) falls back to 1s UI detour keepalive
+  assert.equal(isAgentApiModelUnsupported('gemini-helium-xhigh'), true);
+  assert.equal(isAgentApiModelUnsupported('gemini-4-neon-xhigh'), false);
+  assert.equal(isAgentApiModelUnsupported('custom-preview-model', new Set(['custom-preview-model'])), true);
+
+  const orchLightBg = evaluateBackgroundConversation({
+    conversation: { id: '66666666-6666-6666-6666-666666666666', title: 'OrchLight', runState: 'RUN_STATE_IDLE' },
+    stats: {
+      exists: true,
+      lastPlannerStepIndex: 12,
+      lastPlannerAtMs: nowMs - 1210 * 1000,
+      idleSec: 1210,
+      model: 'gemini-helium-xhigh',
+      totalContextTokens: 120000,
+      consecutiveKeepAlivePings: 0,
+    },
+    config: DEFAULT_CONFIG,
+    nowMs,
+    fgVisibleIds: fgVisible,
+    fgHiddenIds: fgHidden,
+  });
+  assert.equal(orchLightBg.action, 'detour-keepalive');
+  assert.equal(orchLightBg.detourKeepAliveEligible, true);
+
+  // Detour selector prioritizes >=40% compact ahead of <40% Orchestrator keepalive, and returns keepalive when alone
+  const priTarget = selectDetourCompactTarget([orchLightBg, modNearTtl]);
+  assert.equal(priTarget.detourKind, 'compact');
+  assert.equal(priTarget.title, 'ModRepo');
+  const kaTarget = selectDetourCompactTarget([orchLightBg, lightMin]);
+  assert.equal(kaTarget.detourKind, 'keepalive');
+  assert.equal(kaTarget.title, 'OrchLight');
+  assert.equal(kaTarget.pingNumber, 1);
+
   // Detour target picks highest contextPct first (HeavyRepo 82% over ModRepo 50%)
   const target = selectDetourCompactTarget([lightMin, modNearTtl, heavyBg]);
   assert.equal(target.title, 'HeavyRepo');
@@ -479,6 +519,30 @@ test('adaptive TTL filters 140s rule-edit miss, shrinks genuine early eviction t
   assert.equal(rShort.kind, 'prefix_invalidation_suspected');
   assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
 
+  // Customization mtime shield (v2.2.0): rule/plugin edit between turns (even >8m gap!) MUST NOT shrink TTL
+  const fakeGeminiCfg = path.join(tmp, 'gemini-cfg');
+  const fakeRuleFile = path.join(fakeGeminiCfg, 'plugins', 'demo', 'rules', 'AGENTS.md');
+  fs.mkdirSync(path.dirname(fakeRuleFile), { recursive: true });
+  fs.writeFileSync(fakeRuleFile, '# rule updated\n', 'utf8');
+  assert.ok(getLatestCustomizationMtimeMs({ geminiConfigDir: fakeGeminiCfg }) > 0);
+
+  const tRuleEdit = path.join(tmp, 'rule-edit.jsonl');
+  writeJsonl(tRuleEdit, [
+    { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0).toISOString(), input_tokens: 240000, cache_read_tokens: 0, output_tokens: 500 },
+    { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 508000).toISOString(), input_tokens: 245000, cache_read_tokens: 0, output_tokens: 500 },
+  ]);
+  const rRuleEdit = evaluateAndRecordAdaptiveTtl({
+    conversationId: 'conv-rule-edit',
+    stats: analyzeTranscript(tRuleEdit, { nowMs: t0 + 510000 }),
+    config: cfg0,
+    dataDir,
+    nowMs: t0 + 510000,
+    customizationMtimeMs: t0 + 490000, // modified 18s before next turn
+  });
+  assert.equal(rRuleEdit.detected, false);
+  assert.equal(rRuleEdit.kind, 'customization_prefix_invalidation');
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
+
   // Genuine 18m (1080s < 1560s) early eviction -> shrinks to round(1080 * 0.92) = 994s (>= 900s floor)
   const tEarly = path.join(tmp, 'early.jsonl');
   writeJsonl(tEarly, [
@@ -491,10 +555,28 @@ test('adaptive TTL filters 140s rule-edit miss, shrinks genuine early eviction t
     config: loadConfig(dataDir),
     dataDir,
     nowMs: t0 + 1085000,
+    customizationMtimeMs: t0 - 60000,
   });
   assert.equal(rEarly.detected, true);
   assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, Math.round(1080 * 0.92));
   assert.equal(readCalibrationStore(dataDir).history.length, 1);
+
+  // One-click resetProfileCalibration restores default expiry & clears calibrated flag (v2.2.0)
+  const tmpResetDir = mkTmpDir();
+  loadConfig(tmpResetDir);
+  evaluateAndRecordAdaptiveTtl({
+    conversationId: 'conv-reset-test',
+    stats: analyzeTranscript(tEarly, { nowMs: t0 + 1085000 }),
+    config: loadConfig(tmpResetDir),
+    dataDir: tmpResetDir,
+    nowMs: t0 + 1085000,
+    customizationMtimeMs: t0 - 60000,
+  });
+  assert.equal(getProfileCalibrationSummary('gemini-neon', resolveModelProfile('gemini-4-neon-xhigh', loadConfig(tmpResetDir)), { dataDir: tmpResetDir }).isCalibrated, true);
+  const resetRes = resetProfileCalibration('gemini-neon', { dataDir: tmpResetDir });
+  assert.equal(resetRes.ok, true);
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(tmpResetDir)).expirySec, 1560);
+  assert.equal(getProfileCalibrationSummary('gemini-neon', resolveModelProfile('gemini-4-neon-xhigh', loadConfig(tmpResetDir)), { dataDir: tmpResetDir }).isCalibrated, false);
 
   // Calibration summary transparently reports calibrated vs default source (v2.1.0)
   const calNeon = getProfileCalibrationSummary('gemini-neon', resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)), { dataDir });
@@ -597,7 +679,7 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   );
   assert.deepEqual(stopOut, {});
 
-  // Telemetry stats & CLI report (v2.1.0)
+  // Telemetry stats & CLI report (v2.2.0: includes bg_keepalive_detour, modelTtlProfiles, and --reset-ttl)
   const nowIso = new Date().toISOString();
   writeJsonl(path.join(dataDir, 'telemetry.jsonl'), [
     { ts: nowIso, model: 'gemini-4-neon-xhigh', totalContextTokens: 420000, turnWorkNetTokens: 10000, turnColdRefillTokens: 0, turnCacheReadTokens: 390000 },
@@ -605,18 +687,22 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
     { ts: nowIso, event: 'auto_compact_detour', conversationId: 'c2', totalContextTokens: 328000, contextPct: 64, tier: 'moderate' },
     { ts: nowIso, event: 'focus_compact', conversationId: 'c3', totalContextTokens: 378000, contextPct: 74, focused: true, presetId: 'task-focus' },
     { ts: nowIso, event: 'fg_keepalive', conversationId: 'c4', totalContextTokens: 120000, contextPct: 23 },
+    { ts: nowIso, event: 'bg_keepalive_detour', conversationId: 'c6', totalContextTokens: 110000, contextPct: 21 },
     { ts: nowIso, event: 'detour_skipped', conversationId: 'c5', reason: 'not-in-sidebar' },
   ]);
   const agg = computeTelemetryStats({ dataDir, days: 7 });
   assert.equal(agg.turnsCount, 1);
   assert.equal(agg.actions.autoCompactTotal, 2);
   assert.equal(agg.actions.focusCompactCount, 1);
-  assert.equal(agg.actions.keepAliveTotal, 1);
+  assert.equal(agg.actions.keepAliveTotal, 2);
+  assert.equal(agg.actions.bgKeepAliveDetourCount, 1);
   assert.equal(agg.actions.detourSkippedCount, 1);
   assert.equal(agg.savings.estimatedSavedRefillTokens, (428000 - 28000) + (328000 - 28000) + (378000 - 28000));
-  assert.equal(agg.savings.keepAliveProtectedTokens, 120000);
+  assert.equal(agg.savings.keepAliveProtectedTokens, 230000);
   const hudSum = buildHudStatsSummary({ dataDir, days: 7 });
   assert.equal(hudSum.autoCompactTotal, 2);
+  assert.ok(Array.isArray(hudSum.modelTtlProfiles) && hudSum.modelTtlProfiles.length >= 1);
+  assert.equal(hudSum.modelTtlProfiles[0].id, 'gemini-neon');
 
   const reportOut = JSON.parse(
     execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'report.mjs'), '--json', '--data-dir', dataDir], {
@@ -624,8 +710,14 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
     }),
   );
   assert.equal(reportOut.actions.autoCompactTotal, 2);
+  const cliResetOut = JSON.parse(
+    execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'report.mjs'), '--reset-ttl', 'gemini-neon', '--json', '--data-dir', dataDir], {
+      encoding: 'utf8',
+    }),
+  );
+  assert.equal(cliResetOut.ok, true);
 
-  // HUD v2.1.3 script compiles cleanly, uses clear plain-Chinese status labels, ignores untrusted synthetic clicks during detour, uses bounded retry, and has zero native .title assignments
+  // HUD v2.2.0 script compiles cleanly, uses clear plain-Chinese status labels, next-action + stats panel + Orchestrator detour keepalive
   const src = fs.readFileSync(path.join(ROOT, 'sidecars', 'hud-daemon', 'hud-client.js'), 'utf8');
   assert.doesNotThrow(() => new vm.Script(src, { filename: 'hud-client.js' }));
   assert.match(src, /executeDetourCompact/);
@@ -635,6 +727,13 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   assert.match(src, /即将失效/);
   assert.match(src, /已失效/);
   assert.match(src, /缓存状态/);
+  assert.match(src, /下一步自动/);
+  assert.match(src, /本轮净耗/);
+  assert.match(src, /renderStatsPanel/);
+  assert.match(src, /reset_ttl_profile/);
+  assert.match(src, /bg_keepalive_detour/);
+  assert.match(src, /data-suggest/);
+  assert.match(src, /\.cg-stats-panel\[hidden\]/);
   assert.doesNotMatch(src, /已冷/);
   assert.doesNotMatch(src, /早冷失/);
   assert.match(src, /drainEvents/);

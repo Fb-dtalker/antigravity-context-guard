@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { computeTelemetryStats } from '../lib/stats.mjs';
 import { getPluginDataDir } from '../lib/config.mjs';
+import { resetProfileCalibration } from '../lib/adaptive-ttl.mjs';
 
 function fmtTok(n) {
   const v = Number(n) || 0;
@@ -21,13 +22,28 @@ function fmtMin(sec) {
 const args = process.argv.slice(2);
 let days = 7;
 let asJson = false;
+let resetTtlId = '';
 let dataDir = getPluginDataDir();
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--days' && args[i + 1]) days = Number(args[++i]) || 7;
   else if (args[i] === '--all') days = 0;
   else if (args[i] === '--json') asJson = true;
+  else if (args[i] === '--reset-ttl' && args[i + 1]) resetTtlId = String(args[++i]).trim();
   else if (args[i] === '--data-dir' && args[i + 1]) dataDir = args[++i];
+}
+
+if (resetTtlId) {
+  const res = resetProfileCalibration(resetTtlId, { dataDir });
+  if (asJson) {
+    console.log(JSON.stringify(res, null, 2));
+  } else if (res.ok) {
+    console.log(`已重置实测 TTL 校准为默认档: ${res.resetIds.join(', ')}`);
+  } else {
+    console.error(`重置失败: ${res.reason}`);
+    process.exit(1);
+  }
+  process.exit(0);
 }
 
 const st = computeTelemetryStats({ dataDir, days });
@@ -52,7 +68,7 @@ console.log(
   `手动/聚焦压缩: ${st.actions.manualCompactCount + st.actions.focusCompactCount} 次 (其中聚焦 ${st.actions.focusCompactCount}) | 取消: ${st.actions.compactCancelledCount}`,
 );
 console.log(
-  `轻保活: ${st.actions.keepAliveTotal} 次 (前台 ${st.actions.fgKeepAliveCount} / 后台 ${st.actions.bgKeepAliveCount} / 抢救 ${st.actions.bgRescueCount}) | ` +
+  `轻保活: ${st.actions.keepAliveTotal} 次 (前台 ${st.actions.fgKeepAliveCount} / 后台API ${st.actions.bgKeepAliveCount} / 后台闪切 ${st.actions.bgKeepAliveDetourCount} / 抢救 ${st.actions.bgRescueCount}) | ` +
   `绕道跳过/失败: ${st.actions.detourSkippedCount}/${st.actions.detourFailedCount}`,
 );
 console.log(
