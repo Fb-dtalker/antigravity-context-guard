@@ -29,7 +29,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HUD_VERSION = '2.1.1';
+const HUD_VERSION = '2.1.2';
 const HUD_CLIENT_SOURCE = fs.readFileSync(path.join(__dirname, 'hud-client.js'), 'utf8');
 const UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const ALLOWED_HUD_EVENTS = new Set([
@@ -413,8 +413,9 @@ async function runDaemon() {
       );
 
       if ((name === 'detour_failed' || name === 'detour_skipped') && cid) {
-        detourCooldownUntil.set(cid, nowMs + cooldownSec * 1000);
-        if (row.epochKey) detourCooldownUntil.set(row.epochKey, nowMs + cooldownSec * 1000);
+        const effCooldownSec = row.reason === 'user-interrupted' ? Math.min(60, cooldownSec) : cooldownSec;
+        detourCooldownUntil.set(cid, nowMs + effCooldownSec * 1000);
+        if (row.epochKey) detourCooldownUntil.set(row.epochKey, nowMs + effCooldownSec * 1000);
       }
       if (name === 'auto_compact_detour' && cid) {
         detourCooldownUntil.delete(cid);
@@ -566,6 +567,12 @@ async function runDaemon() {
         if (doLightPing && recheck.consecutiveKeepAlivePings >= item.maxKeepWarmPings) continue;
         if (doHeavyRescue && recheck.consecutiveKeepAlivePings >= 1) continue;
 
+        const targetModel = String(recheck.model || item.model || '').trim();
+        if (!targetModel) {
+          logLine(`Background ${kind} skipped for ${item.conversationId.slice(0, 8)}: missing model id`);
+          continue;
+        }
+
         sentBgEpochs.add(actionEpoch);
         if (sentBgEpochs.size > 500) {
           const first = sentBgEpochs.values().next().value;
@@ -573,12 +580,13 @@ async function runDaemon() {
         }
         lastBgSendAt.set(item.conversationId, Date.now());
 
-        const res = await sendMessageAsUser(item.conversationId, keepWarmPrompt);
+        // Always lock --model to the conversation's active model; omitting --model defaults to flash/hydrogen and causes a 0%-hit cold refill
+        const res = await sendMessageAsUser(item.conversationId, keepWarmPrompt, { model: targetModel });
         acted += 1;
         if (res.ok) {
           logLine(
             `Background ${kind} sent to "${item.title}" (${item.conversationId.slice(0, 8)}, ` +
-            `ctx=${item.contextPct}%, pings=${item.consecutiveKeepAlivePings + 1}/${item.maxKeepWarmPings}, ` +
+            `model=${targetModel}, ctx=${item.contextPct}%, pings=${item.consecutiveKeepAlivePings + 1}/${item.maxKeepWarmPings}, ` +
             `minimized=${item.isMinimizedFg})`,
           );
           appendJsonlCapped(path.join(dataDir, 'telemetry.jsonl'), {
@@ -586,7 +594,7 @@ async function runDaemon() {
             event: doHeavyRescue ? 'bg_rescue_keepalive' : 'bg_keepalive',
             conversationId: item.conversationId,
             title: item.title,
-            model: item.model,
+            model: targetModel,
             totalContextTokens: item.totalContextTokens,
             contextPct: item.contextPct,
             idleSec: item.idleSec,
@@ -594,8 +602,10 @@ async function runDaemon() {
             isMinimizedFg: item.isMinimizedFg,
           });
         } else {
-          sentBgEpochs.delete(actionEpoch);
-          logLine(`Background ${kind} failed for ${item.conversationId.slice(0, 8)}: ${res.reason}`);
+          if (!/unknown model/i.test(String(res.reason || ''))) {
+            sentBgEpochs.delete(actionEpoch);
+          }
+          logLine(`Background ${kind} failed for ${item.conversationId.slice(0, 8)} (model=${targetModel}): ${res.reason}`);
         }
       }
 

@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const HUD_VERSION = '2.1.1';
+  const HUD_VERSION = '2.1.2';
   const G = root || (typeof globalThis !== 'undefined' ? globalThis : window);
   if (!G || !G.document) return;
   const doc = G.document;
@@ -733,6 +733,7 @@
   let activeToastKey = '';
   let activeToastUntil = 0;
   const completedEpochs = new Set();
+  const localRetryAfterMs = new Map();
   const pendingEvents = [];
 
   function emitTelemetry(event, extra = {}) {
@@ -1306,7 +1307,25 @@
         return { ok: false, reason: 'nav-timeout' };
       }
 
-      await sleep(300);
+      let readyEditor = null;
+      for (let i = 0; i < 12; i++) {
+        await sleep(100);
+        if (lastGlobalActivityAt > activityAtStart) {
+          jumpToConversation(origCid);
+          return { ok: false, reason: 'user-interrupted' };
+        }
+        const ed = findMainEditor();
+        if (ed) {
+          readyEditor = ed;
+          break;
+        }
+      }
+      if (!readyEditor) {
+        jumpToConversation(origCid);
+        return { ok: false, reason: 'no-composer' };
+      }
+
+      await sleep(150);
       if (lastGlobalActivityAt > activityAtStart) {
         jumpToConversation(origCid);
         return { ok: false, reason: 'user-interrupted' };
@@ -1809,8 +1828,9 @@
     let desiredGraceSec = graceSec;
     let detourTarget = null;
 
+    const fgBlockedUntil = localRetryAfterMs.get(fgEpochKey) || 0;
     if (!doc.hidden && autoOn && !streaming && !actionBusy && editorEmpty && !recentlyTyped && !snap.isPostCompactEstimate) {
-      if (idleSec < expirySec && !completedEpochs.has(fgEpochKey)) {
+      if (idleSec < expirySec && !completedEpochs.has(fgEpochKey) && nowMs >= fgBlockedUntil) {
         if (idleCompactEnabled && tier !== 'light' && idleSec >= compactTriggerSec) {
           desiredType = 'fg-compact';
           desiredKey = fgEpochKey;
@@ -1824,6 +1844,8 @@
     // Priority 2: Background heavy idle detour auto-compact (only when Antigravity globally idle >= 60s)
     const dt = snap.detourCompactTarget;
     const minGlobalIdle = Number(snap.globalIdleBeforeDetourSec) || 60;
+    const detourKey = dt ? `detour:${dt.epochKey}` : '';
+    const detourBlockedUntil = detourKey ? (localRetryAfterMs.get(detourKey) || 0) : 0;
     if (
       !desiredType &&
       dt &&
@@ -1833,10 +1855,11 @@
       !actionBusy &&
       editorEmpty &&
       globalIdleSec >= minGlobalIdle &&
-      !completedEpochs.has(`detour:${dt.epochKey}`)
+      !completedEpochs.has(detourKey) &&
+      nowMs >= detourBlockedUntil
     ) {
       desiredType = 'bg-detour-compact';
-      desiredKey = `detour:${dt.epochKey}`;
+      desiredKey = detourKey;
       desiredGraceSec = Number(snap.detourGraceSeconds) || 5;
       detourTarget = dt;
     }
@@ -1867,6 +1890,7 @@
         if (runType === 'bg-detour-compact' && runTarget) {
           executeDetourCompact(runTarget).then((res) => {
             if (res.ok) {
+              localRetryAfterMs.delete(desiredKey);
               emitTelemetry('auto_compact_detour', {
                 conversationId: runTarget.conversationId,
                 title: runTarget.title,
@@ -1878,6 +1902,10 @@
               });
               flashStatus(`✓ 已后台自动压「${runTarget.title.slice(0, 16)}」`, 6000);
             } else {
+              // Allow bounded retry after cooldown instead of permanent blacklisting
+              completedEpochs.delete(desiredKey);
+              const retryMs = res.reason === 'user-interrupted' ? 60_000 : 300_000;
+              localRetryAfterMs.set(desiredKey, Date.now() + retryMs);
               emitTelemetry('detour_failed', {
                 conversationId: runTarget.conversationId,
                 title: runTarget.title,
@@ -1902,6 +1930,7 @@
           job
             .then((res) => {
               if (res.ok) {
+                localRetryAfterMs.delete(desiredKey);
                 emitTelemetry(runType === 'fg-compact' ? 'auto_compact_fg' : 'fg_keepalive', {
                   totalContextTokens: runTotal,
                   contextPct: runPct,
@@ -1910,6 +1939,8 @@
                 });
                 flashStatus(runType === 'fg-compact' ? '✓ 已自动趁热 /compact' : `✓ 已保活 (${curPings + 1}/${maxPings})`, 5000);
               } else {
+                completedEpochs.delete(desiredKey);
+                localRetryAfterMs.set(desiredKey, Date.now() + 60_000);
                 flashStatus(`已跳过 (${res.reason})`, 4000);
               }
             })
@@ -1923,13 +1954,19 @@
     }
   }
 
+  function isTrustedUserEvent(e) {
+    return !e || e.isTrusted !== false;
+  }
+
   function onGlobalActivity(e) {
-    lastGlobalActivityAt = Date.now();
     if (e?.key === 'Escape') {
       hideTipNow();
       if (bgMenuOpen) closeBgMenu();
       if (cmpMenuOpen) closeCmpMenu();
     }
+    // Ignore synthetic script clicks/inputs (e.g. jumpToConversation link.click() during detour)
+    if (!isTrustedUserEvent(e)) return;
+    lastGlobalActivityAt = Date.now();
     if (graceActionType === 'bg-detour-compact' && graceDeadlineMs > 0) {
       clearGraceBanner();
       render();
@@ -1938,6 +1975,7 @@
 
   function onKeyActivity(e) {
     onGlobalActivity(e);
+    if (!isTrustedUserEvent(e)) return;
     const t = e?.target;
     if (t && cmpWrapEl?.contains?.(t)) return;
     if (t && t.closest?.(BOX_SEL) && !inSide(t)) {
@@ -1954,12 +1992,16 @@
   }
 
   function onDocClick(e) {
-    lastGlobalActivityAt = Date.now();
-    if (bgMenuOpen && bgWrapEl && !bgWrapEl.contains(e?.target)) {
-      closeBgMenu();
+    if (isTrustedUserEvent(e)) {
+      lastGlobalActivityAt = Date.now();
     }
-    if (cmpMenuOpen && cmpWrapEl && !cmpWrapEl.contains(e?.target)) {
-      closeCmpMenu();
+    if (!detourInProgress) {
+      if (bgMenuOpen && bgWrapEl && !bgWrapEl.contains(e?.target)) {
+        closeBgMenu();
+      }
+      if (cmpMenuOpen && cmpWrapEl && !cmpWrapEl.contains(e?.target)) {
+        closeCmpMenu();
+      }
     }
   }
 

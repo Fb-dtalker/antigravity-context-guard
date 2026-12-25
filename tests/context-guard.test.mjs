@@ -220,6 +220,16 @@ test('analyzeTranscript handles <USER_REQUEST> keepalive, cold-refill exclusion,
   assert.equal(stBack.turnColdRefillTokens, 300000);
   assert.equal(stBack.turnWorkNetTokens, 6500);
 
+  // Cross-model misfired keepalive (cr === 0) must NOT poison res.model to hydrogen
+  writeJsonl(tPath, [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nwork\n</USER_REQUEST>', created_at: new Date(t0).toISOString() },
+    { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 5000).toISOString(), input_tokens: 3000, cache_read_tokens: 325000, output_tokens: 500 },
+    { step_index: 2, type: 'USER_INPUT', content: '<USER_REQUEST>\n[cache-keepalive] 仅回复 ok\n</USER_REQUEST>', created_at: new Date(t0 + 725000).toISOString() },
+    { step_index: 3, type: 'PLANNER_RESPONSE', model: 'gemini-4-hydrogen-tiered-high', created_at: new Date(t0 + 726000).toISOString(), input_tokens: 294000, cache_read_tokens: 0, output_tokens: 20 },
+  ]);
+  const stNoPoison = analyzeTranscript(tPath, { nowMs: t0 + 730000 });
+  assert.equal(stNoPoison.model, 'gemini-4-neon-xhigh');
+
   // CHECKPOINT immediately drops estimated CTX and resets idle & pings
   writeJsonl(tPath, [
     { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nwork\n</USER_REQUEST>', created_at: new Date(t0).toISOString() },
@@ -300,12 +310,12 @@ test('PreInvocation hooks: soft budget, hard breaker, high-water hint, cold-refi
   );
 });
 
-test('background keeper selects detour-compact at 5m/10m, fires rescue near TTL, and keeps light <40% warm', () => {
+test('background keeper selects detour-compact at 5m/10m, never sends >=40% rescue keepalive by default, and keeps light <40% warm', () => {
   const nowMs = Date.parse('2026-12-25T07:00:00Z');
   const fgVisible = new Set(['11111111-1111-1111-1111-111111111111']);
   const fgHidden = new Set(['22222222-2222-2222-2222-222222222222']);
 
-  // 1. Heavy background (>=70% = 420k) idle 5m10s (310s) -> immediately detour-compact eligible, no rescue ping yet
+  // 1. Heavy background (>=70% = 420k) idle 5m10s (310s) -> immediately detour-compact eligible, no rescue ping
   const heavyBg = evaluateBackgroundConversation({
     conversation: { id: '33333333-3333-3333-3333-333333333333', title: 'HeavyRepo', runState: 'RUN_STATE_IDLE' },
     stats: {
@@ -326,7 +336,7 @@ test('background keeper selects detour-compact at 5m/10m, fires rescue near TTL,
   assert.equal(heavyBg.detourCompactEligible, true);
   assert.equal(heavyBg.needsRescueKeepAlive, false);
 
-  // 2. Moderate background (50% = 256k) idle 20m10s (1210s) while user was busy -> detour eligible + needsRescueKeepAlive=true!
+  // 2. Moderate background (50% = 256k) idle 20m10s (1210s) -> detour eligible, MUST NOT send rescue keepalive by default (>=40% compacts only)
   const modNearTtl = evaluateBackgroundConversation({
     conversation: { id: '44444444-4444-4444-4444-444444444444', title: 'ModRepo', runState: 'RUN_STATE_IDLE' },
     stats: {
@@ -345,7 +355,26 @@ test('background keeper selects detour-compact at 5m/10m, fires rescue near TTL,
   });
   assert.equal(modNearTtl.action, 'detour-compact');
   assert.equal(modNearTtl.detourCompactEligible, true);
-  assert.equal(modNearTtl.needsRescueKeepAlive, true);
+  assert.equal(modNearTtl.needsRescueKeepAlive, false);
+
+  // Only fires rescue ping if user explicitly opted in via rescueHeavyWithOnePing: true
+  const modOptIn = evaluateBackgroundConversation({
+    conversation: { id: '44444444-4444-4444-4444-444444444444', title: 'ModRepo', runState: 'RUN_STATE_IDLE' },
+    stats: {
+      exists: true,
+      lastPlannerStepIndex: 15,
+      lastPlannerAtMs: nowMs - 1210 * 1000,
+      idleSec: 1210,
+      model: 'gemini-4-neon-xhigh',
+      totalContextTokens: 256000,
+      consecutiveKeepAlivePings: 0,
+    },
+    config: { ...DEFAULT_CONFIG, backgroundKeeper: { ...DEFAULT_CONFIG.backgroundKeeper, rescueHeavyWithOnePing: true } },
+    nowMs,
+    fgVisibleIds: fgVisible,
+    fgHiddenIds: fgHidden,
+  });
+  assert.equal(modOptIn.needsRescueKeepAlive, true);
 
   // 3. Light minimized window (<40% = 90k) idle 20m10s -> silent keepalive
   const lightMin = evaluateBackgroundConversation({
@@ -517,11 +546,12 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   assert.equal(resolved.exe, fakeLs);
   assert.deepEqual(resolved.prefixArgs, ['agentapi']);
 
-  // Config v4/v5 -> v6 migration clears old v1.3.0 compactInstruction, tightens default highWaterGuard to 75%/350k, preserves calibrated expiry
+  // Config v4/v5/v6 -> v7 migration clears old v1.3.0 compactInstruction, tightens highWaterGuard, disables >=40% rescue keepalive, preserves calibrated expiry
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({
     version: 4,
     highWaterGuard: { enabled: true, contextRatioThreshold: 0.80, minContextTokens: 380000 },
+    backgroundKeeper: { enabled: true, rescueHeavyWithOnePing: true },
     hud: {
       compactInstruction: '保留当前目标、硬约束、已修改文件路径与验证状态、下一步待办；丢弃冗长日志与已废弃试错。',
     },
@@ -535,6 +565,7 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   assert.equal(migrated.hud.compactInstruction, '');
   assert.equal(migrated.highWaterGuard.contextRatioThreshold, 0.75);
   assert.equal(migrated.highWaterGuard.minContextTokens, 350000);
+  assert.equal(migrated.backgroundKeeper.rescueHeavyWithOnePing, false);
   assert.equal(migrated.modelProfiles[0].expirySec, 1500);
   assert.equal(migrated.modelProfiles[0].compactIdleModerateSec, 600);
   assert.equal(migrated.modelProfiles[0].compactIdleHeavySec, 300);
@@ -594,10 +625,12 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   );
   assert.equal(reportOut.actions.autoCompactTotal, 2);
 
-  // HUD v2.1.1 script compiles cleanly, uses custom glass Popover tooltip, and has zero native .title assignments
+  // HUD v2.1.2 script compiles cleanly, ignores untrusted synthetic clicks during detour, uses bounded retry, and has zero native .title assignments
   const src = fs.readFileSync(path.join(ROOT, 'sidecars', 'hud-daemon', 'hud-client.js'), 'utf8');
   assert.doesNotThrow(() => new vm.Script(src, { filename: 'hud-client.js' }));
   assert.match(src, /executeDetourCompact/);
+  assert.match(src, /isTrustedUserEvent/);
+  assert.match(src, /localRetryAfterMs/);
   assert.match(src, /drainEvents/);
   assert.match(src, /getVisibleSidebarConversationIds/);
   assert.match(src, /renderCmpMenu/);
@@ -608,4 +641,8 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   assert.match(src, /\.cg-cmp-menu\[hidden\]/);
   assert.match(src, /\.cg-cal-tag\[hidden\]/);
   assert.match(src, /\.cg-bg-menu\[hidden\]/);
+
+  // Daemon locks --model on background keepalive so agentapi never defaults to flash/hydrogen
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'sidecars', 'hud-daemon', 'main.mjs'), 'utf8');
+  assert.match(mainSrc, /sendMessageAsUser\(item\.conversationId,\s*keepWarmPrompt,\s*\{\s*model:\s*targetModel\s*\}\)/);
 });
