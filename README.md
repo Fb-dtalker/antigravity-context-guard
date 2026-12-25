@@ -2,7 +2,7 @@
 
 简体中文 | [English](README_EN.md)
 
-**v2.3.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% 本地回环 · 零外网** · **MIT License**
+**v2.3.2** · **Zero Dependencies (Node.js ≥ 22)** · **100% 本地回环 · 零外网** · **MIT License**
 
 > **Google Antigravity 无人值守上下文缓存与 Token 预算守卫插件。**  
 > 你不用盯着上下文进度条，也不用记得切来切去手动 `/compact`——只要你离开一会儿，**重上下文自动趁热压轻，轻上下文自动静默保活，切走的后台会话同样自动守护。**

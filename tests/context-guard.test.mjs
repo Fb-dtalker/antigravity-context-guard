@@ -29,8 +29,8 @@ import {
   resetProfileCalibration,
 } from '../lib/adaptive-ttl.mjs';
 import { computeTelemetryStats, buildHudStatsSummary } from '../lib/stats.mjs';
-import { computeHudViewModel, formatMMSS, formatK } from '../sidecars/hud-daemon/client/state.js';
-import { assembleHudClientSource } from '../sidecars/hud-daemon/main.mjs';
+import { computeHudViewModel, resolveEffectiveSnapshot, formatMMSS, formatK } from '../sidecars/hud-daemon/client/state.js';
+import { assembleHudClientSource, isEligibleAntigravityPage, selectDetourAssignmentForPages } from '../sidecars/hud-daemon/main.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -791,4 +791,559 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   // Daemon locks --model on background keepalive so agentapi never defaults to flash/hydrogen
   const mainSrc = fs.readFileSync(path.join(ROOT, 'sidecars', 'hud-daemon', 'main.mjs'), 'utf8');
   assert.match(mainSrc, /sendMessageAsUser\(item\.conversationId,\s*keepWarmPrompt,\s*\{\s*model:\s*targetModel\s*\}\)/);
+});
+
+test('new task window & session switch never leak previous conversation CTX or bind to unselected sidebar rows', () => {
+  const prevCid = 'c98cf5c4-191f-4844-86c6-2dd1f82ec2a0';
+  const nextCid = 'e2b4a418-92dd-4042-b44e-d95db1271f5c';
+  const prevSnap = {
+    hasData: true,
+    conversationId: prevCid,
+    model: 'gemini-4-neon-xhigh',
+    totalContextTokens: 315_000,
+    contextCapTokens: 512_000,
+    lastPlannerAtMs: 1_000_000,
+    rollingCacheHitRate: 0.98,
+    bgSummary: { monitoredCount: 1, needsCompactCount: 1, items: [] },
+    statsSummary: { estimatedSavedRefillTokens: 1_990_000 },
+    detourCompactTarget: { conversationId: nextCid, title: 'Other' },
+    profile: { expirySec: 900, warnAtSec: 576, actionAtSec: 720, compactIdleModerateSec: 600, compactIdleHeavySec: 300 },
+  };
+
+  // 1. Pure snapshot isolation on New Task (liveCid === '')
+  const newTaskSnap = resolveEffectiveSnapshot(prevSnap, '');
+  assert.equal(newTaskSnap.hasData, false);
+  assert.equal(newTaskSnap.isSyncing, false);
+  assert.equal(newTaskSnap.conversationId, '');
+  assert.equal(newTaskSnap.detourCompactTarget, null);
+  assert.equal(newTaskSnap.statsSummary.estimatedSavedRefillTokens, 1_990_000);
+  const vmNewTask = computeHudViewModel(newTaskSnap, { nowMs: 1_100_000, version: '2.3.1' });
+  assert.equal(vmNewTask.ctxLabel, 'CTX 0%');
+  assert.equal(vmNewTask.ttlText, '缓存待命');
+
+  // 2. Pure snapshot isolation when switching A -> B before daemon poll arrives
+  const switchingSnap = resolveEffectiveSnapshot(prevSnap, nextCid);
+  assert.equal(switchingSnap.hasData, false);
+  assert.equal(switchingSnap.isSyncing, true);
+  assert.equal(switchingSnap.conversationId, nextCid);
+  const vmSwitching = computeHudViewModel(switchingSnap, { nowMs: 1_100_000, version: '2.3.1' });
+  assert.equal(vmSwitching.ctxLabel, 'CTX --%');
+  assert.equal(vmSwitching.ttlText, '同步中…');
+
+  // 3. Matching liveCid passes through original snapshot
+  assert.equal(resolveEffectiveSnapshot(prevSnap, prevCid), prevSnap);
+
+  // 4. End-to-end assembled HUD IIFE in a lightweight mock DOM
+  function createMockHudEnv({ pathname, dropId = '', viewCascadeId = null, sidebarRows = [] }) {
+    class MockEl {
+      constructor(tag) {
+        this.tagName = String(tag || 'DIV').toUpperCase();
+        this.attrs = new Map();
+        this.style = { setProperty: () => {} };
+        this.children = [];
+        this.parentElement = null;
+        this.hidden = false;
+        this.offsetParent = {};
+        this._text = '';
+        this.listeners = new Map();
+      }
+      get isConnected() { return true; }
+      get className() { return this.attrs.get('class') || ''; }
+      set className(v) { this.attrs.set('class', String(v)); }
+      get id() { return this.attrs.get('id') || ''; }
+      set id(v) { this.attrs.set('id', String(v)); }
+      get dataset() {
+        const cid = this.attrs.get('data-cascade-id');
+        return cid !== undefined ? { cascadeId: cid } : {};
+      }
+      get textContent() {
+        return this.children.length > 0 ? this.children.map((c) => c.textContent).join('') : this._text;
+      }
+      set textContent(v) { this.children = []; this._text = String(v ?? ''); }
+      get nextSibling() {
+        if (!this.parentElement) return null;
+        const idx = this.parentElement.children.indexOf(this);
+        return idx >= 0 ? (this.parentElement.children[idx + 1] || null) : null;
+      }
+      setAttribute(k, v) { this.attrs.set(k, String(v)); }
+      getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+      removeAttribute(k) { this.attrs.delete(k); }
+      appendChild(child) {
+        if (child.parentElement) {
+          const i = child.parentElement.children.indexOf(child);
+          if (i >= 0) child.parentElement.children.splice(i, 1);
+        }
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      insertBefore(child, ref) {
+        if (child.parentElement) {
+          const i = child.parentElement.children.indexOf(child);
+          if (i >= 0) child.parentElement.children.splice(i, 1);
+        }
+        child.parentElement = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      }
+      remove() {
+        if (!this.parentElement) return;
+        const i = this.parentElement.children.indexOf(this);
+        if (i >= 0) this.parentElement.children.splice(i, 1);
+        this.parentElement = null;
+      }
+      addEventListener(ev, fn) {
+        if (!this.listeners.has(ev)) this.listeners.set(ev, new Set());
+        this.listeners.get(ev).add(fn);
+      }
+      removeEventListener(ev, fn) { this.listeners.get(ev)?.delete(fn); }
+      contains(target) {
+        let cur = target;
+        while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+        return false;
+      }
+      matches(sel) {
+        return sel.split(',').map((s) => s.trim()).filter(Boolean).some((part) => {
+          const attrMatches = [...part.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)];
+          if (attrMatches.length === 0) {
+            if (part.startsWith('.')) return this.className.split(/\s+/).includes(part.slice(1));
+            return false;
+          }
+          return attrMatches.every(([, name, val]) => {
+            if (!this.attrs.has(name)) return false;
+            return val === undefined ? true : this.attrs.get(name) === val;
+          });
+        });
+      }
+      closest(sel) {
+        let cur = this;
+        while (cur) { if (cur.matches(sel)) return cur; cur = cur.parentElement; }
+        return null;
+      }
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          for (const ch of node.children) {
+            if (ch instanceof MockEl) {
+              if (ch.matches(sel)) out.push(ch);
+              walk(ch);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    }
+
+    const rootEl = new MockEl('html');
+    const headEl = new MockEl('head');
+    const bodyEl = new MockEl('body');
+    rootEl.appendChild(headEl);
+    rootEl.appendChild(bodyEl);
+
+    // Sidebar comes FIRST in DOM order (just like real Antigravity!)
+    const sidebarEl = new MockEl('aside');
+    for (const r of sidebarRows) {
+      const rowEl = new MockEl('div');
+      rowEl.setAttribute('data-testid', 'conversation-row-sidebar');
+      rowEl.setAttribute('data-cascade-id', r.cid);
+      rowEl.setAttribute('data-selected', r.selected ? 'true' : 'false');
+      sidebarEl.appendChild(rowEl);
+    }
+    bodyEl.appendChild(sidebarEl);
+
+    // Main view & composer
+    const mainWrap = new MockEl('div');
+    if (dropId) mainWrap.setAttribute('data-chat-drop-id', dropId);
+    if (viewCascadeId !== null) {
+      mainWrap.setAttribute('data-testid', 'conversation-view');
+      mainWrap.setAttribute('data-cascade-id', viewCascadeId);
+    }
+    const boxParent = new MockEl('div');
+    const composerBox = new MockEl('div');
+    composerBox.setAttribute('data-testid', 'agent-input-box');
+    const editor = new MockEl('div');
+    editor.setAttribute('data-lexical-editor', 'true');
+    composerBox.appendChild(editor);
+    boxParent.appendChild(composerBox);
+    mainWrap.appendChild(boxParent);
+    bodyEl.appendChild(mainWrap);
+
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const timers = new Set();
+    const win = {
+      location: { pathname },
+      localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); } },
+      setInterval: (fn) => { const id = Symbol('int'); timers.add(id); return id; },
+      clearInterval: (id) => { timers.delete(id); },
+      setTimeout: (fn) => { const id = Symbol('to'); timers.add(id); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+      addEventListener: (ev, fn) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+        winListeners.get(ev).add(fn);
+      },
+      removeEventListener: (ev, fn) => { winListeners.get(ev)?.delete(fn); },
+      dispatchEvent: (ev) => { for (const fn of (winListeners.get(ev.type) || [])) fn(ev); },
+    };
+    const doc = {
+      hidden: false,
+      documentElement: rootEl,
+      head: headEl,
+      body: bodyEl,
+      createElement: (tag) => new MockEl(tag),
+      createTextNode: (t) => ({ textContent: String(t), parentElement: null }),
+      getElementById: (id) => rootEl.querySelectorAll('[id]').find((e) => e.id === id) || null,
+      querySelector: (sel) => rootEl.querySelector(sel),
+      querySelectorAll: (sel) => rootEl.querySelectorAll(sel),
+      addEventListener: (ev, fn) => {
+        if (!docListeners.has(ev)) docListeners.set(ev, new Set());
+        docListeners.get(ev).add(fn);
+      },
+      removeEventListener: (ev, fn) => { docListeners.get(ev)?.delete(fn); },
+    };
+    win.document = doc;
+    win.window = win;
+
+    const src = assembleHudClientSource();
+    vm.runInNewContext(src, { globalThis: win, window: win, document: doc, Date, Math, Number, String, Boolean, Array, Object, Set, Map, JSON, RegExp, Error, Promise });
+    return { win, doc, mainWrap, sidebarEl, hud: win.__agCtxGuardHud };
+  }
+
+  // Case A: New Task page ("/") with previous conversation at top of sidebar (unselected)
+  const envNew = createMockHudEnv({
+    pathname: '/',
+    dropId: 'new-conversation',
+    sidebarRows: [{ cid: prevCid, selected: false }, { cid: nextCid, selected: false }],
+  });
+  assert.equal(envNew.hud.getConversationId(), '');
+  // Even if an out-of-order snapshot from prevCid arrives, HUD MUST NOT display prevCid's 62%
+  envNew.hud.update(prevSnap);
+  const hudBarNew = envNew.doc.querySelector('[data-ag-ctx-guard="1"]');
+  assert.match(hudBarNew.textContent, /CTX 0%/);
+  assert.match(hudBarNew.textContent, /缓存待命/);
+  assert.doesNotMatch(hudBarNew.textContent, /62%/);
+  envNew.hud.destroy();
+
+  // Case B: New Task page ("/") WITHOUT data-chat-drop-id must STILL ignore unselected sidebar rows
+  const envRootNoDrop = createMockHudEnv({
+    pathname: '/',
+    dropId: '',
+    sidebarRows: [{ cid: prevCid, selected: false }],
+  });
+  assert.equal(envRootNoDrop.hud.getConversationId(), '');
+  envRootNoDrop.hud.destroy();
+
+  // Case C: Active conversation -> switch in-place to New Task immediately clears stale CTX
+  const envSwitch = createMockHudEnv({
+    pathname: `/c/${prevCid}`,
+    dropId: prevCid,
+    viewCascadeId: prevCid,
+    sidebarRows: [{ cid: prevCid, selected: true }, { cid: nextCid, selected: false }],
+  });
+  assert.equal(envSwitch.hud.getConversationId(), prevCid);
+  envSwitch.hud.update(prevSnap);
+  assert.match(envSwitch.doc.querySelector('[data-ag-ctx-guard="1"]').textContent, /CTX 62%/);
+  // Simulate user clicking New Task in the same window (before daemon's next 2s poll!)
+  envSwitch.win.location.pathname = '/';
+  envSwitch.mainWrap.setAttribute('data-chat-drop-id', 'new-conversation');
+  envSwitch.mainWrap.removeAttribute('data-testid');
+  envSwitch.mainWrap.removeAttribute('data-cascade-id');
+  envSwitch.sidebarEl.children[0].setAttribute('data-selected', 'false');
+  envSwitch.win.dispatchEvent({ type: 'popstate' });
+  const barAfterNew = envSwitch.doc.querySelector('[data-ag-ctx-guard="1"]').textContent;
+  assert.equal(envSwitch.hud.getConversationId(), '');
+  assert.match(barAfterNew, /CTX 0%/);
+  assert.match(barAfterNew, /缓存待命/);
+  assert.doesNotMatch(barAfterNew, /62%/);
+  envSwitch.hud.destroy();
+
+  // Case D: Placeholder conversation-view ("conversation") returns '' & forked URL returns new UUID
+  const envPlaceholder = createMockHudEnv({
+    pathname: '/',
+    dropId: 'conversation',
+    viewCascadeId: 'conversation',
+    sidebarRows: [{ cid: prevCid, selected: false }],
+  });
+  assert.equal(envPlaceholder.hud.getConversationId(), '');
+  envPlaceholder.hud.destroy();
+
+  const envForked = createMockHudEnv({
+    pathname: `/forked/${prevCid}/${nextCid}`,
+    dropId: '',
+    sidebarRows: [{ cid: prevCid, selected: false }],
+  });
+  assert.equal(envForked.hud.getConversationId(), nextCid);
+  envForked.hud.destroy();
+
+  // Case E: Non-SPA workbench route trusts data-selected="true" row, never unselected bare [data-cascade-id]
+  const envWorkbenchSelected = createMockHudEnv({
+    pathname: '/workbench.html',
+    dropId: '',
+    sidebarRows: [{ cid: prevCid, selected: false }, { cid: nextCid, selected: true }],
+  });
+  assert.equal(envWorkbenchSelected.hud.getConversationId(), nextCid);
+  envWorkbenchSelected.hud.destroy();
+
+  const envWorkbenchNone = createMockHudEnv({
+    pathname: '/workbench.html',
+    dropId: '',
+    sidebarRows: [{ cid: prevCid, selected: false }],
+  });
+  assert.equal(envWorkbenchNone.hud.getConversationId(), '');
+  envWorkbenchNone.hud.destroy();
+});
+
+test('multi-window, split-pane, streaming scope, non-composer cleanup, and detour host selection', async () => {
+  const cidA = '11111111-1111-4111-8111-111111111111';
+  const cidB = '22222222-2222-4222-8222-222222222222';
+  const cidBg = '33333333-3333-4333-8333-333333333333';
+
+  // 1. Standalone utility popups are excluded from HUD injection while main & new windows remain eligible
+  assert.equal(isEligibleAntigravityPage({ type: 'page', title: 'Antigravity', url: 'http://127.0.0.1:14124/', webSocketDebuggerUrl: 'ws://1' }), true);
+  assert.equal(isEligibleAntigravityPage({ type: 'page', title: 'Chat - Antigravity', url: `http://127.0.0.1:14124/c/${cidA}`, webSocketDebuggerUrl: 'ws://1' }), true);
+  assert.equal(isEligibleAntigravityPage({ type: 'page', title: 'Terminal - Antigravity', url: 'http://127.0.0.1:14124/terminal-standalone', webSocketDebuggerUrl: 'ws://1' }), false);
+  assert.equal(isEligibleAntigravityPage({ type: 'page', title: 'Settings - Antigravity', url: 'http://127.0.0.1:14124/settings-standalone', webSocketDebuggerUrl: 'ws://1' }), false);
+  assert.equal(isEligibleAntigravityPage({ type: 'page', title: 'Artifact - Antigravity', url: 'http://127.0.0.1:14124/artifact', webSocketDebuggerUrl: 'ws://1' }), false);
+
+  // 2. First-turn streaming on a newly created conversation shows "● 生成中" instead of "缓存待命"
+  const vmFirstTurn = computeHudViewModel(
+    { hasData: false, conversationId: cidA, isSyncing: false },
+    { streaming: true, version: '2.3.2' },
+  );
+  assert.equal(vmFirstTurn.state, 'streaming');
+  assert.equal(vmFirstTurn.ctxLabel, 'CTX 0%');
+  assert.equal(vmFirstTurn.ttlText, '● 生成中');
+
+  // 3. Multi-window detour assignment skips New Task / streaming / draft windows & respects cross-window user activity
+  const bgItem = {
+    conversationId: cidBg,
+    title: 'HeavyBg',
+    model: 'gemini-4-neon-xhigh',
+    totalContextTokens: 360_000,
+    contextPct: 70,
+    tier: 'heavy',
+    epochKey: `${cidBg}:1000`,
+    remainingSec: 600,
+    detourCompactEligible: true,
+    detourKeepAliveEligible: false,
+    isMinimizedFg: false,
+  };
+  const sidebarWithBg = new Set([cidA, cidB, cidBg]);
+
+  // Window 1 is on New Task (cid=''), Window 2 is idle on cidB -> MUST NOT starve Window 2!
+  const assign1 = selectDetourAssignmentForPages(
+    [
+      { wsUrl: 'ws://new-task', cid: '', hidden: false, streaming: false, editorEmpty: true, detourBusy: false, globalIdleSec: 120, sidebarIds: sidebarWithBg, visibleCids: new Set() },
+      { wsUrl: 'ws://idle-b', cid: cidB, hidden: false, streaming: false, editorEmpty: true, detourBusy: false, globalIdleSec: 90, sidebarIds: sidebarWithBg, visibleCids: new Set([cidB]) },
+    ],
+    [bgItem],
+    { globalIdleBeforeDetourSec: 60 },
+  );
+  assert.equal(assign1.targetByWsUrl.has('ws://new-task'), false);
+  assert.equal(assign1.targetByWsUrl.get('ws://idle-b')?.conversationId, cidBg);
+
+  // If user is actively working in Window 1 (globalIdleSec=5 < 60), defer detour on Window 2 globally!
+  const assignActiveElsewhere = selectDetourAssignmentForPages(
+    [
+      { wsUrl: 'ws://active-win', cid: cidA, hidden: false, streaming: false, editorEmpty: true, detourBusy: false, globalIdleSec: 5, sidebarIds: sidebarWithBg, visibleCids: new Set([cidA]) },
+      { wsUrl: 'ws://idle-win', cid: cidB, hidden: false, streaming: false, editorEmpty: true, detourBusy: false, globalIdleSec: 180, sidebarIds: sidebarWithBg, visibleCids: new Set([cidB]) },
+    ],
+    [bgItem],
+    { globalIdleBeforeDetourSec: 60 },
+  );
+  assert.equal(assignActiveElsewhere.assignedTarget, null);
+  assert.equal(assignActiveElsewhere.targetByWsUrl.size, 0);
+
+  // If target conversation is already open in a visible unfocused split pane, do NOT detour to it
+  const assignAlreadyVisiblePane = selectDetourAssignmentForPages(
+    [
+      { wsUrl: 'ws://split', cid: cidB, hidden: false, streaming: false, editorEmpty: true, detourBusy: false, globalIdleSec: 120, sidebarIds: sidebarWithBg, visibleCids: new Set([cidB, cidBg]) },
+    ],
+    [bgItem],
+    { globalIdleBeforeDetourSec: 60 },
+  );
+  assert.equal(assignAlreadyVisiblePane.assignedTarget, null);
+
+  // 4. Split-pane DOM test: focused pane wins over unfocused first pane; streaming scoped to focused composer;
+  //    navigating to non-composer page (/settings) hides tooltip and cleans up; style textContent not rewritten needlessly.
+  class MiniEl {
+    constructor(tag) {
+      this.tagName = String(tag || 'DIV').toUpperCase();
+      this.attrs = new Map();
+      this.style = { setProperty: () => {} };
+      this.children = [];
+      this.parentElement = null;
+      this.hidden = false;
+      this.offsetParent = {};
+      this._text = '';
+      this.textWriteCount = 0;
+      this.listeners = new Map();
+    }
+    get isConnected() {
+      let c = this;
+      while (c.parentElement) c = c.parentElement;
+      return c.tagName === 'HTML';
+    }
+    get className() { return this.attrs.get('class') || ''; }
+    set className(v) { this.attrs.set('class', String(v)); }
+    get id() { return this.attrs.get('id') || ''; }
+    set id(v) { this.attrs.set('id', String(v)); }
+    get textContent() { return this.children.length > 0 ? this.children.map((c) => c.textContent).join('') : this._text; }
+    set textContent(v) { this.textWriteCount += 1; this.children = []; this._text = String(v ?? ''); }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i >= 0 ? (this.parentElement.children[i + 1] || null) : null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    appendChild(ch) {
+      if (ch.parentElement) { const i = ch.parentElement.children.indexOf(ch); if (i >= 0) ch.parentElement.children.splice(i, 1); }
+      ch.parentElement = this; this.children.push(ch); return ch;
+    }
+    insertBefore(ch, ref) {
+      if (ch.parentElement) { const i = ch.parentElement.children.indexOf(ch); if (i >= 0) ch.parentElement.children.splice(i, 1); }
+      ch.parentElement = this;
+      const i = ref ? this.children.indexOf(ref) : -1;
+      if (i >= 0) this.children.splice(i, 0, ch); else this.children.push(ch);
+      return ch;
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const i = this.parentElement.children.indexOf(this);
+      if (i >= 0) this.parentElement.children.splice(i, 1);
+      this.parentElement = null;
+    }
+    addEventListener(ev, fn) { if (!this.listeners.has(ev)) this.listeners.set(ev, new Set()); this.listeners.get(ev).add(fn); }
+    removeEventListener(ev, fn) { this.listeners.get(ev)?.delete(fn); }
+    contains(t) { let c = t; while (c) { if (c === this) return true; c = c.parentElement; } return false; }
+    matches(sel) {
+      return sel.split(',').map((s) => s.trim()).filter(Boolean).some((part) => {
+        const am = [...part.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)];
+        if (am.length === 0) return part.startsWith('.') ? this.className.split(/\s+/).includes(part.slice(1)) : false;
+        return am.every(([, n, val]) => this.attrs.has(n) && (val === undefined || this.attrs.get(n) === val));
+      });
+    }
+    closest(sel) { let c = this; while (c) { if (c.matches(sel)) return c; c = c.parentElement; } return null; }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => { for (const ch of n.children) if (ch instanceof MiniEl) { if (ch.matches(sel)) out.push(ch); walk(ch); } };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const htmlEl = new MiniEl('html');
+  const headEl = new MiniEl('head');
+  const bodyEl = new MiniEl('body');
+  htmlEl.appendChild(headEl);
+  htmlEl.appendChild(bodyEl);
+
+  // Left pane: UNFOCUSED conversation A, with an active stop button inside it!
+  const leftPane = new MiniEl('div');
+  leftPane.setAttribute('data-pane-id', 'pane-1');
+  leftPane.setAttribute('data-pane-unfocused', '');
+  const leftView = new MiniEl('div');
+  leftView.setAttribute('data-testid', 'conversation-view');
+  leftView.setAttribute('data-cascade-id', cidA);
+  leftView.setAttribute('data-chat-drop-id', cidA);
+  const leftBox = new MiniEl('div');
+  leftBox.setAttribute('data-testid', 'agent-input-box');
+  const leftCancel = new MiniEl('button');
+  leftCancel.setAttribute('data-testid', 'input-cancel-button');
+  leftBox.appendChild(leftCancel);
+  leftView.appendChild(leftBox);
+  leftPane.appendChild(leftView);
+
+  // Right pane: FOCUSED conversation B, NOT streaming!
+  const rightPane = new MiniEl('div');
+  rightPane.setAttribute('data-pane-id', 'pane-2');
+  const rightView = new MiniEl('div');
+  rightView.setAttribute('data-testid', 'conversation-view');
+  rightView.setAttribute('data-cascade-id', cidB);
+  rightView.setAttribute('data-chat-drop-id', cidB);
+  const rightBox = new MiniEl('div');
+  rightBox.setAttribute('data-testid', 'agent-input-box');
+  const rightEd = new MiniEl('div');
+  rightEd.setAttribute('data-lexical-editor', 'true');
+  rightBox.appendChild(rightEd);
+  rightView.appendChild(rightBox);
+  rightPane.appendChild(rightView);
+
+  // Side question panel with its own cancel button (must NOT trigger main streaming!)
+  const sidePanel = new MiniEl('div');
+  sidePanel.setAttribute('data-testid', 'side-question-panel');
+  const sideStop = new MiniEl('button');
+  sideStop.setAttribute('data-testid', 'cancel-button');
+  sidePanel.appendChild(sideStop);
+
+  bodyEl.appendChild(leftPane);
+  bodyEl.appendChild(rightPane);
+  bodyEl.appendChild(sidePanel);
+
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const win = {
+    location: { pathname: `/c/${cidB}` },
+    localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); } },
+    setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 1, clearTimeout: () => {},
+    addEventListener: (ev, fn) => { if (!winListeners.has(ev)) winListeners.set(ev, new Set()); winListeners.get(ev).add(fn); },
+    removeEventListener: (ev, fn) => { winListeners.get(ev)?.delete(fn); },
+    dispatchEvent: (ev) => { for (const fn of (winListeners.get(ev.type) || [])) fn(ev); },
+  };
+  const doc = {
+    hidden: false, documentElement: htmlEl, head: headEl, body: bodyEl,
+    createElement: (t) => new MiniEl(t),
+    createTextNode: (t) => ({ textContent: String(t), parentElement: null }),
+    getElementById: (id) => htmlEl.querySelectorAll('[id]').find((e) => e.id === id) || null,
+    querySelector: (s) => htmlEl.querySelector(s),
+    querySelectorAll: (s) => htmlEl.querySelectorAll(s),
+    addEventListener: (ev, fn) => { if (!docListeners.has(ev)) docListeners.set(ev, new Set()); docListeners.get(ev).add(fn); },
+    removeEventListener: (ev, fn) => { docListeners.get(ev)?.delete(fn); },
+    dispatchEvent: (ev) => { for (const fn of (docListeners.get(ev.type) || [])) fn(ev); },
+  };
+  win.document = doc;
+  win.window = win;
+
+  const src = assembleHudClientSource();
+  vm.runInNewContext(src, { globalThis: win, window: win, document: doc, Date, Math, Number, String, Boolean, Array, Object, Set, Map, JSON, RegExp, Error, Promise });
+
+  // Focused right pane (cidB) must be chosen over unfocused left pane (cidA)
+  const st1 = win.__agCtxGuardHud.getPageState();
+  assert.equal(st1.conversationId, cidB);
+  assert.equal(st1.streaming, false); // Left pane's stop button and side panel's cancel button MUST NOT leak!
+  assert.deepEqual(new Set(st1.visibleConversationIds), new Set([cidA, cidB]));
+  assert.equal(rightView.children[0].getAttribute('data-ag-ctx-guard'), '1');
+
+  // Switch focus to left pane (cidA, which IS streaming)
+  leftPane.removeAttribute('data-pane-unfocused');
+  rightPane.setAttribute('data-pane-unfocused', '');
+  win.dispatchEvent({ type: 'focus' });
+  const st2 = win.__agCtxGuardHud.getPageState();
+  assert.equal(st2.conversationId, cidA);
+  assert.equal(st2.streaming, true);
+  assert.equal(leftView.children[0].getAttribute('data-ag-ctx-guard'), '1');
+
+  // Repeated renders MUST NOT rewrite <style>.textContent needlessly
+  const styleNode = doc.getElementById('ag-ctx-guard-style');
+  const writesBefore = styleNode.textWriteCount;
+  win.__agCtxGuardHud.update({ hasData: false, conversationId: cidA });
+  win.__agCtxGuardHud.update({ hasData: false, conversationId: cidA });
+  assert.equal(styleNode.textWriteCount, writesBefore);
+
+  // Navigating to /settings (no composer) detaches HUD cleanly without leaving stale cid
+  leftPane.remove();
+  rightPane.remove();
+  win.location.pathname = '/settings';
+  win.dispatchEvent({ type: 'popstate' });
+  assert.equal(win.__agCtxGuardHud.getConversationId(), '');
+  assert.equal(doc.querySelector('[data-ag-ctx-guard="1"]'), null);
+
+  win.__agCtxGuardHud.destroy();
 });

@@ -1,57 +1,21 @@
 // HUD main controller: mounts bar, coordinates unified popup state, auto-runner, and real-user listeners.
 
-let destroyed = false;
-let hostEl = null;
-let styleEl = null;
-let latestSnap = null;
-let latestVm = null;
-let lastRenderedCid = '';
-let lastSnapshotReceivedAt = 0;
-let lastUserTypingAt = 0;
-let lastGlobalActivityAt = Date.now();
-let statusFlashText = '';
-let statusFlashUntil = 0;
-let openPanel = null; // null | 'bg' | 'cmp' | 'stats'
-let statsPanelAlign = 'left';
-let activeToastKey = '';
-let activeToastUntil = 0;
+let destroyed = false, hostEl = null, styleEl = null, latestSnap = null, latestVm = null;
+let lastRenderedCid = '', lastSnapshotReceivedAt = 0, lastUserTypingAt = 0, lastGlobalActivityAt = Date.now();
+let statusFlashText = '', statusFlashUntil = 0, openPanel = null, statsPanelAlign = 'left';
+let activeToastKey = '', activeToastUntil = 0, navRenderTimer = 0, navFollowTimer = 0;
 const pendingEvents = [];
-
-const dismissedNoticeKeys = (() => {
-  try {
-    const arr = JSON.parse(win.localStorage?.getItem(DISMISSED_TOAST_KEY) || '[]');
-    return new Set(Array.isArray(arr) ? arr.slice(-80) : []);
-  } catch { return new Set(); }
-})();
-
-const markNoticeDismissed = (key) => {
-  if (!key) return;
-  dismissedNoticeKeys.add(key);
-  safe(() => win.localStorage?.setItem(DISMISSED_TOAST_KEY, JSON.stringify([...dismissedNoticeKeys].slice(-80))));
-};
+const dismissedNoticeKeys = loadDismissedNoticeKeys();
+const markNoticeDismissed = (key) => { if (!key) return; dismissedNoticeKeys.add(key); persistDismissedNoticeKeys(dismissedNoticeKeys); };
 
 function emitTelemetry(event, extra = {}) {
-  pendingEvents.push({
-    ts: new Date().toISOString(),
-    event,
-    conversationId: extra.conversationId ?? latestSnap?.conversationId ?? getConversationId() ?? '',
-    title: extra.title ?? '',
-    model: extra.model ?? latestSnap?.model ?? '',
-    profileId: extra.profileId ?? '',
-    totalContextTokens: Number(extra.totalContextTokens ?? latestSnap?.totalContextTokens ?? 0) || 0,
-    contextPct: Number(extra.contextPct ?? (latestSnap?.contextCapTokens ? Math.round(((latestSnap.totalContextTokens || 0) / latestSnap.contextCapTokens) * 100) : 0)) || 0,
-    tier: extra.tier ?? '',
-    reason: extra.reason ?? '',
-    presetId: extra.presetId ?? '',
-    focused: Boolean(extra.focused),
-    epochKey: extra.epochKey ?? '',
-  });
+  pendingEvents.push(buildTelemetryEvent(event, extra, { liveCid: getConversationId(), snap: getEffectiveSnap() }));
   if (pendingEvents.length > 50) pendingEvents.shift();
 }
 
-const storageKey = (cid) => `agCtxGuard.auto.v2.${cid || 'global'}`;
 function isAutoEnabled(snap) {
-  const stored = safe(() => win.localStorage?.getItem(storageKey(snap?.conversationId || getConversationId())));
+  const cid = snap?.conversationId ?? getConversationId();
+  const stored = cid ? safe(() => win.localStorage?.getItem(storageKey(cid))) : null;
   if (stored === '1') return true;
   if (stored === '0') return false;
   return snap?.profile?.autoEnabledByDefault !== false;
@@ -73,8 +37,16 @@ const autoRunner = createAutoRunner({
   getTypingTs: () => lastUserTypingAt,
 });
 
+const getEffectiveSnap = () => (autoRunner.isDetourBusy() ? latestSnap : resolveEffectiveSnapshot(latestSnap, getConversationId()));
+const scheduleNavRender = (ms = 90) => {
+  if (destroyed) return;
+  if (!navRenderTimer) navRenderTimer = win.setTimeout(() => { navRenderTimer = 0; if (!destroyed) render(); }, ms);
+  if (!navFollowTimer) navFollowTimer = win.setTimeout(() => { navFollowTimer = 0; if (!destroyed) render(); }, 260);
+};
+
 function syncPanelVisibility() {
-  if (bgMenuEl) bgMenuEl.hidden = openPanel !== 'bg' || !(latestSnap?.bgSummary?.items?.length);
+  const snap = getEffectiveSnap();
+  if (bgMenuEl) bgMenuEl.hidden = openPanel !== 'bg' || !(snap?.bgSummary?.items?.length);
   if (cmpMenuEl) cmpMenuEl.hidden = openPanel !== 'cmp';
   if (statsPanelEl) {
     statsPanelEl.setAttribute('data-align', statsPanelAlign);
@@ -85,7 +57,7 @@ function syncPanelVisibility() {
 
 function renderActiveStatsPanel() {
   if (!statsPanelEl) return;
-  renderStatsPanel(statsPanelEl, latestSnap, {
+  renderStatsPanel(statsPanelEl, getEffectiveSnap(), {
     onClose: closeAllPanels,
     onResetProfile: (p, defMin) => {
       emitTelemetry('reset_ttl_profile', { profileId: p.id });
@@ -98,10 +70,11 @@ function renderActiveStatsPanel() {
 function setOpenPanel(name, { align = 'left' } = {}) {
   popover.hide();
   openPanel = openPanel === name ? null : name;
+  const snap = getEffectiveSnap();
   if (openPanel === 'stats') { statsPanelAlign = align; renderActiveStatsPanel(); }
-  else if (openPanel === 'cmp') renderCmpMenu(cmpMenuEl, latestSnap, { onSelect: runManualCompact, onClose: closeAllPanels });
+  else if (openPanel === 'cmp') renderCmpMenu(cmpMenuEl, snap, { onSelect: runManualCompact, onClose: closeAllPanels });
   else if (openPanel === 'bg') {
-    renderBgMenu(bgMenuEl, latestSnap?.bgSummary, {
+    renderBgMenu(bgMenuEl, snap?.bgSummary, {
       onJump: (item) => { closeAllPanels(); if (!jumpToConversation(item.conversationId)) flashStatus(`请从左侧栏切换到 ${item.title}`); },
     });
   }
@@ -119,6 +92,7 @@ function flashStatus(text, ms = 4200) {
 async function runManualCompact({ instruction = '', presetId = 'bare', focused = false } = {}) {
   if (autoRunner.isBusy()) return;
   closeAllPanels();
+  if (!getConversationId()) { flashStatus('新会话暂无上下文可压缩', 3000); return; }
   autoRunner.setBusy(true);
   try {
     const res = await submitCompactCommand({ requireEmpty: true, instruction });
@@ -146,7 +120,7 @@ function buildHost() {
       },
     }, '×'),
   );
-  popover.bind(toastEl, () => buildToastTipSpec(latestSnap));
+  popover.bind(toastEl, () => buildToastTipSpec(getEffectiveSnap()));
 
   ctxTxtEl = h('span', { class: 'cg-ctx-txt' }, 'CTX --%');
   fillEl = h('div', { class: 'cg-fill', style: { width: '0%' } });
@@ -161,8 +135,11 @@ function buildHost() {
   hitEl = h('span', { class: 'cg-hit' });
 
   // Narrowed hover scope: ONLY countdown badge & calibrated tag trigger hovercards (meter & hit stay quiet)
-  popover.bind(ttlEl, () => buildMainStatusTipSpec(latestSnap, latestVm || computeHudViewModel(latestSnap, { version: HUD_VERSION })));
-  popover.bind(calTagEl, () => buildCalTagTipSpec(latestSnap), { delayMs: 120 });
+  popover.bind(ttlEl, () => {
+    const cur = getEffectiveSnap();
+    return buildMainStatusTipSpec(cur, latestVm || computeHudViewModel(cur, { version: HUD_VERSION }));
+  });
+  popover.bind(calTagEl, () => buildCalTagTipSpec(getEffectiveSnap()), { delayMs: 120 });
 
   bannerTxtEl = h('span');
   bannerEl = h('span', { class: 'cg-banner', hidden: true },
@@ -177,7 +154,7 @@ function buildHost() {
     type: 'button', class: 'cg-bg-badge', hidden: true,
     onClick: (e) => { e.preventDefault(); e.stopPropagation(); setOpenPanel('bg'); },
   });
-  popover.bind(bgBadgeEl, () => buildBgBadgeTipSpec(latestSnap));
+  popover.bind(bgBadgeEl, () => buildBgBadgeTipSpec(getEffectiveSnap()));
   bgMenuEl = h('div', { class: 'cg-bg-menu', hidden: true });
   bgWrapEl = h('span', { class: 'cg-bg-wrap' }, bgBadgeEl, bgMenuEl);
 
@@ -191,7 +168,8 @@ function buildHost() {
     type: 'button', class: 'cg-btn cg-cmp-btn',
     onClick: (e) => {
       e.preventDefault(); e.stopPropagation(); popover.hide();
-      runManualCompact({ instruction: latestSnap?.compactInstruction || '', presetId: latestSnap?.compactInstruction ? 'config-default' : 'bare', focused: Boolean(latestSnap?.compactInstruction) });
+      const instr = getEffectiveSnap()?.compactInstruction || '';
+      runManualCompact({ instruction: instr, presetId: instr ? 'config-default' : 'bare', focused: Boolean(instr) });
     },
     onContextmenu: (e) => { e.preventDefault(); e.stopPropagation(); setOpenPanel('cmp'); },
   }, '/compact');
@@ -209,14 +187,15 @@ function buildHost() {
     type: 'button', class: 'cg-btn',
     onClick: (e) => {
       e.preventDefault(); e.stopPropagation(); popover.hide();
-      const cid = latestSnap?.conversationId || getConversationId();
-      const next = !isAutoEnabled(latestSnap);
+      const cid = getConversationId();
+      if (!cid) { flashStatus('发起首轮对话后可切换自动守护', 2800); return; }
+      const next = !isAutoEnabled(getEffectiveSnap());
       safe(() => win.localStorage?.setItem(storageKey(cid), next ? '1' : '0'));
       if (!next) autoRunner.clearGrace();
       render();
     },
   }, 'AUTO');
-  popover.bind(autoBtn, () => buildAutoBtnTipSpec(latestSnap, isAutoEnabled(latestSnap)));
+  popover.bind(autoBtn, () => { const cur = getEffectiveSnap(); return buildAutoBtnTipSpec(cur, isAutoEnabled(cur)); });
 
   statsPanelEl = h('div', { class: 'cg-stats-panel', hidden: true });
 
@@ -231,7 +210,7 @@ function buildHost() {
 function ensureMounted() {
   if (destroyed) return false;
   const oldStyle = doc.getElementById(STYLE_ID);
-  if (oldStyle) { oldStyle.textContent = CSS; styleEl = oldStyle; }
+  if (oldStyle) { if (oldStyle.textContent !== CSS) oldStyle.textContent = CSS; styleEl = oldStyle; }
   else { styleEl = h('style', { id: STYLE_ID }, CSS); (doc.head || doc.documentElement).appendChild(styleEl); }
   const box = findMainComposerBox();
   if (!box?.parentElement) { if (hostEl?.isConnected) hostEl.remove(); return false; }
@@ -245,9 +224,7 @@ function renderBgBadge(bg) {
   if (!bg?.monitoredCount) { bgBadgeEl.hidden = true; if (openPanel === 'bg') closeAllPanels(); return; }
   bgBadgeEl.hidden = false;
   bgBadgeEl.setAttribute('data-alert', bg.needsCompactCount > 0 ? 'warn' : 'ok');
-  bgBadgeEl.textContent = bg.needsCompactCount > 0
-    ? `后台 ${bg.needsCompactCount} 待压缩`
-    : (bg.keptAliveCount > 0 ? `后台 ${bg.monitoredCount} 保活中` : `后台 ${bg.monitoredCount} 守护中`);
+  bgBadgeEl.textContent = formatBgBadgeText(bg);
   if (openPanel === 'bg') {
     renderBgMenu(bgMenuEl, bg, {
       onJump: (item) => { closeAllPanels(); if (!jumpToConversation(item.conversationId)) flashStatus(`请从左侧栏切换到 ${item.title}`); },
@@ -260,10 +237,7 @@ function renderToast(notice, nowMs) {
   if (notice?.eventKey && !dismissedNoticeKeys.has(notice.eventKey)) {
     if (activeToastKey !== notice.eventKey) { activeToastKey = notice.eventKey; activeToastUntil = nowMs + 18_000; }
     if (nowMs < activeToastUntil) {
-      const adj = notice.adjusted
-        ? `已调短 ${notice.profileLabel} 倒计时 → ${formatMMSS(notice.newExpirySec)}（触发 ${formatMMSS(notice.newActionAtSec)}）`
-        : `已记录样本（当前倒计时 ${formatMMSS(notice.newExpirySec)}）`;
-      toastTxtEl.textContent = `⏱️ 缓存提前失效 (${formatMMSS(notice.gapSec)} < ${formatMMSS(notice.oldExpirySec)}) · ${adj}`;
+      toastTxtEl.textContent = formatEarlyEvictionToast(notice);
       toastEl.hidden = false;
       return;
     }
@@ -274,18 +248,25 @@ function renderToast(notice, nowMs) {
 }
 
 function render() {
-  if (destroyed || !ensureMounted() || !hostEl) return;
+  if (destroyed) return;
+  const liveCid = getConversationId();
+  const detourBusy = autoRunner.isDetourBusy();
+  if (!ensureMounted() || !hostEl) {
+    popover.hide(); closeAllPanels();
+    if (!detourBusy) { autoRunner.clearGrace(); lastRenderedCid = liveCid; }
+    return;
+  }
   hostEl.setAttribute('data-theme', detectTheme());
-  const snap = latestSnap;
   const nowMs = Date.now();
   const streaming = isSessionStreaming();
-  const autoOn = isAutoEnabled(snap);
 
-  const curCid = snap?.conversationId || getConversationId();
-  if (!autoRunner.isDetourBusy() && curCid && lastRenderedCid && curCid !== lastRenderedCid) {
-    autoRunner.clearGrace(); closeAllPanels(); statusFlashText = ''; statusFlashUntil = 0;
+  if (!detourBusy && liveCid !== lastRenderedCid) {
+    autoRunner.clearGrace(); closeAllPanels(); popover.hide(); statusFlashText = ''; statusFlashUntil = 0;
+    lastRenderedCid = liveCid;
   }
-  if (!autoRunner.isDetourBusy() && curCid) lastRenderedCid = curCid;
+
+  const snap = detourBusy ? latestSnap : resolveEffectiveSnapshot(latestSnap, liveCid);
+  const autoOn = isAutoEnabled(snap);
 
   renderBgBadge(snap?.bgSummary);
   renderToast(snap?.earlyEvictionNotice, nowMs);
@@ -326,6 +307,7 @@ function onGlobalActivity(e) {
 function onKeyActivity(e) {
   onGlobalActivity(e);
   if (!isTrustedUserEvent(e)) return;
+  if (e?.ctrlKey || e?.metaKey || e?.altKey || (e?.key === 'Enter' && !e?.shiftKey)) scheduleNavRender();
   const t = e?.target;
   if (t && cmpWrapEl?.contains?.(t)) return;
   if (t && t.closest?.(BOX_SEL) && !inSide(t)) {
@@ -335,19 +317,27 @@ function onKeyActivity(e) {
 }
 
 function onDocClick(e) {
-  if (isTrustedUserEvent(e)) lastGlobalActivityAt = Date.now();
-  if (autoRunner.isDetourBusy() || !openPanel) return;
   const t = e?.target;
+  if (isTrustedUserEvent(e)) {
+    lastGlobalActivityAt = Date.now();
+    if (!hostEl?.contains?.(t)) scheduleNavRender();
+  }
+  if (autoRunner.isDetourBusy() || !openPanel) return;
   if (openPanel === 'bg' && !bgWrapEl?.contains?.(t)) closeAllPanels();
   else if (openPanel === 'cmp' && !cmpWrapEl?.contains?.(t)) closeAllPanels();
   else if (openPanel === 'stats' && !statsPanelEl?.contains?.(t) && !ttlEl?.contains?.(t) && !statsBtn?.contains?.(t)) closeAllPanels();
 }
 
+const onPopState = () => { if (!destroyed) render(); };
+const onWinFocus = () => { lastGlobalActivityAt = Date.now(); autoRunner.cancelDetourGraceIfActive(); if (!destroyed) render(); };
+const onVisChange = () => { if (!destroyed && !doc.hidden) render(); };
 doc.addEventListener('keydown', onKeyActivity, true);
 doc.addEventListener('input', onKeyActivity, true);
 doc.addEventListener('pointerdown', onGlobalActivity, true);
 doc.addEventListener('wheel', onGlobalActivity, { capture: true, passive: true });
 doc.addEventListener('click', onDocClick, true);
+doc.addEventListener('visibilitychange', onVisChange);
+safe(() => { win.addEventListener?.('popstate', onPopState); win.addEventListener?.('focus', onWinFocus); });
 
 const tickTimer = win.setInterval(() => { if (!destroyed && !doc.hidden) render(); }, 1000);
 
@@ -362,18 +352,32 @@ const api = {
       editorEmpty: ed ? editorText(ed).length === 0 : false,
       globalIdleSec: Math.round(Math.max(0, (Date.now() - lastGlobalActivityAt) / 1000)),
       detourBusy: autoRunner.isDetourBusy(),
+      visibleConversationIds: getVisibleConversationIds(),
       sidebarConversationIds: getVisibleSidebarConversationIds(),
-      autoEnabled: isAutoEnabled(latestSnap?.conversationId === cid ? latestSnap : { conversationId: cid }),
+      autoEnabled: cid ? isAutoEnabled(latestSnap?.conversationId === cid ? latestSnap : { conversationId: cid }) : undefined,
     };
   },
   drainEvents: () => pendingEvents.splice(0, pendingEvents.length),
-  update(snapshot) { latestSnap = snapshot || null; lastSnapshotReceivedAt = Date.now(); render(); if (openPanel === 'stats') renderActiveStatsPanel(); },
+  update(snapshot) {
+    const inc = snapshot || null;
+    const live = getConversationId();
+    latestSnap = (!autoRunner.isDetourBusy() && inc && String(inc.conversationId || '').trim() !== live)
+      ? resolveEffectiveSnapshot(inc, live) : inc;
+    lastSnapshotReceivedAt = Date.now();
+    render();
+    if (openPanel === 'stats') renderActiveStatsPanel();
+  },
   destroy() {
     if (destroyed) return;
-    destroyed = true; win.clearInterval(tickTimer); popover.destroy();
+    destroyed = true; win.clearInterval(tickTimer);
+    if (navRenderTimer) { win.clearTimeout(navRenderTimer); navRenderTimer = 0; }
+    if (navFollowTimer) { win.clearTimeout(navFollowTimer); navFollowTimer = 0; }
+    popover.destroy();
     for (const [ev, fn] of [['keydown', onKeyActivity], ['input', onKeyActivity], ['pointerdown', onGlobalActivity], ['wheel', onGlobalActivity], ['click', onDocClick]]) {
       doc.removeEventListener(ev, fn, true);
     }
+    doc.removeEventListener('visibilitychange', onVisChange);
+    safe(() => { win.removeEventListener?.('popstate', onPopState); win.removeEventListener?.('focus', onWinFocus); });
     safe(() => hostEl?.remove()); safe(() => styleEl?.remove());
     hostEl = null; styleEl = null;
     if (G.__agCtxGuardHud === api) delete G.__agCtxGuardHud;

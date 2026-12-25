@@ -30,7 +30,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HUD_VERSION = '2.3.0';
+const HUD_VERSION = '2.3.2';
 const HUD_CLIENT_PARTS = ['dom.js', 'state.js', 'composer.js', 'popover.js', 'panels.js', 'auto.js', 'index.js'];
 
 /**
@@ -136,7 +136,7 @@ export function isEligibleAntigravityPage(target) {
   ) {
     return false;
   }
-  if (/^(?:untitled|launchpad)$/i.test(title) || /\/launchpad(?:\.html)?(?:[?#]|$)/i.test(low)) {
+  if (/^(?:untitled|launchpad)$/i.test(title) || /\/(?:launchpad(?:\.html)?|settings-standalone|terminal-standalone|artifact)(?:[/?#]|$)/i.test(low)) {
     return false;
   }
   if (low.startsWith('vscode-file://') || low.startsWith('app://')) return true;
@@ -238,6 +238,46 @@ class MinimalCdpClient {
     this.closed = true;
     try { this.ws?.close(); } catch {}
   }
+}
+
+export function selectDetourAssignmentForPages(
+  pageEntries,
+  evaluatedBgItems,
+  { cooldownUntilByConv = null, nowMs = Date.now(), globalIdleBeforeDetourSec = 60 } = {},
+) {
+  const entries = Array.isArray(pageEntries) ? pageEntries : [];
+  if (!entries.length || !Array.isArray(evaluatedBgItems) || evaluatedBgItems.length === 0) {
+    return { targetByWsUrl: new Map(), assignedTarget: null };
+  }
+
+  // If the user is actively interacting with ANY visible Antigravity window, defer background detour globally
+  const visibleEntries = entries.filter((p) => !p.hidden);
+  const idleValues = visibleEntries
+    .map((p) => (typeof p.globalIdleSec === 'number' && Number.isFinite(p.globalIdleSec) ? p.globalIdleSec : null))
+    .filter((v) => v !== null);
+  if (idleValues.length > 0 && Math.min(...idleValues) < globalIdleBeforeDetourSec) {
+    return { targetByWsUrl: new Map(), assignedTarget: null };
+  }
+
+  // Only assign to a visible window on an active conversation that is idle, not streaming, has empty editor, and isn't already detouring
+  const eligibleHosts = visibleEntries
+    .filter((p) => Boolean(p.cid) && UUID_RE.test(p.cid) && !p.streaming && p.editorEmpty && !p.detourBusy)
+    .sort((a, b) => (Number(b.globalIdleSec) || 0) - (Number(a.globalIdleSec) || 0));
+
+  for (const host of eligibleHosts) {
+    const candidate = selectDetourCompactTarget(evaluatedBgItems, {
+      visibleSidebarIds: host.sidebarIds,
+      cooldownUntilByConv,
+      nowMs,
+    });
+    if (candidate && candidate.conversationId !== host.cid && !host.visibleCids?.has?.(candidate.conversationId)) {
+      return {
+        targetByWsUrl: new Map([[host.wsUrl, candidate]]),
+        assignedTarget: candidate,
+      };
+    }
+  }
+  return { targetByWsUrl: new Map(), assignedTarget: null };
 }
 
 export function buildConversationSnapshot(
@@ -735,22 +775,43 @@ async function runDaemon() {
         }
         const cid = String(state?.conversationId || '').trim();
         const hidden = Boolean(state?.hidden);
+        const streaming = Boolean(state?.streaming);
+        const editorEmpty = Boolean(state?.editorEmpty);
+        const detourBusy = Boolean(state?.detourBusy);
+        const globalIdleSec = Number.isFinite(Number(state?.globalIdleSec)) ? Number(state.globalIdleSec) : null;
         const sidebarIds = new Set(
           Array.isArray(state?.sidebarConversationIds)
             ? state.sidebarConversationIds.filter((x) => typeof x === 'string' && UUID_RE.test(x))
             : [],
         );
+        const visibleCids = new Set(
+          Array.isArray(state?.visibleConversationIds)
+            ? state.visibleConversationIds.filter((x) => typeof x === 'string' && UUID_RE.test(x))
+            : [],
+        );
+        if (cid && UUID_RE.test(cid)) visibleCids.add(cid);
         if (!hidden) {
           for (const sid of sidebarIds) allVisibleSidebarIds.add(sid);
         }
-        if (cid && UUID_RE.test(cid)) {
-          if (hidden) fgHiddenIds.add(cid);
-          else fgVisibleIds.add(cid);
-          if (typeof state?.autoEnabled === 'boolean') {
-            saveAutoPref(dataDir, cid, state.autoEnabled);
-          }
+        for (const vcid of visibleCids) {
+          if (hidden) fgHiddenIds.add(vcid);
+          else fgVisibleIds.add(vcid);
         }
-        pageEntries.push({ client, wsUrl, cid, hidden, sidebarIds });
+        if (cid && UUID_RE.test(cid) && typeof state?.autoEnabled === 'boolean') {
+          saveAutoPref(dataDir, cid, state.autoEnabled);
+        }
+        pageEntries.push({
+          client,
+          wsUrl,
+          cid,
+          hidden,
+          streaming,
+          editorEmpty,
+          detourBusy,
+          globalIdleSec,
+          sidebarIds,
+          visibleCids,
+        });
       } catch {
         client.close();
         clients.delete(wsUrl);
@@ -758,9 +819,14 @@ async function runDaemon() {
     }
 
     const scanIntervalMs = Math.max(3000, Number(cfg.backgroundKeeper?.scanIntervalMs) || 10_000);
-    if (once || Date.now() - lastBgScanAt >= scanIntervalMs) {
+    if (once) {
       lastBgScanAt = Date.now();
-      await runBackgroundKeeper(cfg, fgVisibleIds, fgHiddenIds, allVisibleSidebarIds, { allowActions: !once });
+      await runBackgroundKeeper(cfg, fgVisibleIds, fgHiddenIds, allVisibleSidebarIds, { allowActions: false });
+    } else if (Date.now() - lastBgScanAt >= scanIntervalMs && !bgScanInFlight) {
+      lastBgScanAt = Date.now();
+      // Decouple slow background agentapi keepalives from foreground HUD snapshot pushing
+      runBackgroundKeeper(cfg, new Set(fgVisibleIds), new Set(fgHiddenIds), new Set(allVisibleSidebarIds), { allowActions: true })
+        .catch((err) => logLine(`bg-keeper async error: ${err?.message || err}`));
     } else if (latestEvaluatedBgItems.length > 0) {
       latestBgSummary = buildBgSummary(latestEvaluatedBgItems, {
         allVisibleSidebarIds,
@@ -773,25 +839,19 @@ async function runDaemon() {
     const statsSummary = getCachedStatsSummary(once);
     const nowMs = Date.now();
     let synced = 0;
-    let assignedDetour = false;
-    let assignedDetourTarget = null;
+    const { targetByWsUrl, assignedTarget: assignedDetourTarget } = selectDetourAssignmentForPages(
+      pageEntries,
+      latestEvaluatedBgItems,
+      {
+        cooldownUntilByConv: detourCooldownUntil,
+        nowMs,
+        globalIdleBeforeDetourSec: Number(freshCfg.idleAutoCompact?.globalIdleBeforeDetourSec) || 60,
+      },
+    );
 
-    for (const { client, wsUrl, cid, hidden, sidebarIds } of pageEntries) {
+    for (const { client, wsUrl, cid } of pageEntries) {
       try {
-        // Assign background detour compact target to at most ONE visible window whose sidebar actually lists it
-        let detourForPage = null;
-        if (!hidden && !assignedDetour && latestEvaluatedBgItems.length > 0) {
-          const candidate = selectDetourCompactTarget(latestEvaluatedBgItems, {
-            visibleSidebarIds: sidebarIds,
-            cooldownUntilByConv: detourCooldownUntil,
-            nowMs,
-          });
-          if (candidate && candidate.conversationId !== cid) {
-            detourForPage = candidate;
-            assignedDetour = true;
-            assignedDetourTarget = candidate;
-          }
-        }
+        const detourForPage = targetByWsUrl.get(wsUrl) || null;
         const snap = buildConversationSnapshot(cid, freshCfg, {
           bgSummary: latestBgSummary,
           detourCompactTarget: detourForPage,
@@ -827,10 +887,20 @@ async function runDaemon() {
   }
 
   const pollMs = Math.max(1000, Number(config.hud?.pollIntervalMs) || 2000);
-  await syncOnce();
-  setInterval(() => {
-    syncOnce().catch((err) => logLine(`sync error: ${err?.message || err}`));
-  }, pollMs);
+  let syncInFlight = false;
+  const runScheduledSync = async () => {
+    if (syncInFlight) return;
+    syncInFlight = true;
+    try {
+      await syncOnce();
+    } catch (err) {
+      logLine(`sync error: ${err?.message || err}`);
+    } finally {
+      syncInFlight = false;
+      setTimeout(runScheduledSync, pollMs);
+    }
+  };
+  await runScheduledSync();
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);

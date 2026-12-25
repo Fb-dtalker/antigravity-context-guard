@@ -9,9 +9,23 @@ const SLASH_SEL = '[id^="typeahead-item-"][role="option"], [role="listbox"] [rol
 const SEND_SEL = '[data-testid="input-send-button"], [data-testid="send-button"], [data-testid="agent-input-box"] button[type="submit"]';
 const SIDE_SEL = '[data-side-panel-focus-scope="true"], [data-testid="side-question-panel"]';
 const UUID_RE = /\/c\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})/i;
+const FORKED_UUID_RE = /\/forked\/[\da-f-]+\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})/i;
+const EXACT_UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const NON_CONV_ROUTE_RE = /^\/(?:$|feeds|settings|customizations|sidecars|onboarding|chatski-connect|view|battle)(?:\/|$)/i;
 const DISMISSED_TOAST_KEY = 'agCtxGuard.dismissedNotices.v1';
 
 const safe = (fn) => { try { return fn(); } catch { return undefined; } };
+const normalizeUuid = (v) => { const s = String(v || '').trim(); return EXACT_UUID_RE.test(s) ? s : ''; };
+const storageKey = (cid) => `agCtxGuard.auto.v2.${cid || 'global'}`;
+const loadDismissedNoticeKeys = () => {
+  try {
+    const arr = JSON.parse(win.localStorage?.getItem(DISMISSED_TOAST_KEY) || '[]');
+    return new Set(Array.isArray(arr) ? arr.slice(-80) : []);
+  } catch { return new Set(); }
+};
+const persistDismissedNoticeKeys = (set) => {
+  safe(() => win.localStorage?.setItem(DISMISSED_TOAST_KEY, JSON.stringify([...set].slice(-80))));
+};
 const qs = (sel, rootEl = doc) => rootEl?.querySelector?.(sel) || null;
 const qa = (sel, rootEl = doc) => rootEl?.querySelectorAll?.(sel) || [];
 const inSide = (el) => !!el?.closest?.(SIDE_SEL);

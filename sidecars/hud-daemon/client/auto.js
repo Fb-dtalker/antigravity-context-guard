@@ -126,9 +126,10 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, onDetourBu
     }
 
     actionBusy = true;
+    const expectedCid = String(snap.conversationId || '').trim();
     const job = runType === 'fg-compact'
-      ? submitCompactCommand({ requireEmpty: true, instruction: snap.compactInstruction || '' })
-      : submitKeepWarmPrompt(snap.keepWarmPrompt || '[cache-keepalive] 仅回复 ok，不要调用任何工具。', { requireEmpty: true });
+      ? submitCompactCommand({ requireEmpty: true, instruction: snap.compactInstruction || '', expectedCid })
+      : submitKeepWarmPrompt(snap.keepWarmPrompt || '[cache-keepalive] 仅回复 ok，不要调用任何工具。', { requireEmpty: true, expectedCid });
     job.then((res) => {
       if (res.ok) {
         localRetryAfterMs.delete(desiredKey);

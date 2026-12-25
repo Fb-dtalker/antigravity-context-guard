@@ -16,7 +16,13 @@ const DEFAULT_CMP_PRESETS = [
 
 function buildMainStatusTipSpec(snap, vm) {
   if (!snap || !vm.hasData) {
-    return { title: `Context Guard v${HUD_VERSION}`, pill: '待命', rows: [{ k: '状态', v: '等待会话产生首次模型调用' }] };
+    const syncing = Boolean(snap?.isSyncing);
+    const streaming = vm?.state === 'streaming';
+    return {
+      title: `Context Guard v${HUD_VERSION}`,
+      pill: streaming ? '生成中' : (syncing ? '同步中' : '待命'),
+      rows: [{ k: '状态', v: streaming ? '首轮生成中，结束后刷新上下文' : (syncing ? '正在读取当前会话上下文…' : '等待会话产生首次模型调用') }],
+    };
   }
   const profile = snap.profile || {};
   const cal = profile.calibration || null;
@@ -102,6 +108,18 @@ function buildBgBadgeTipSpec(snap) {
     rows,
     foot: '全局空闲 ≥60s 自动后台 1 秒闪切压缩；点击可展开列表直达。',
   };
+}
+
+function formatBgBadgeText(bg) {
+  if (bg.needsCompactCount > 0) return `后台 ${bg.needsCompactCount} 待压缩`;
+  return bg.keptAliveCount > 0 ? `后台 ${bg.monitoredCount} 保活中` : `后台 ${bg.monitoredCount} 守护中`;
+}
+
+function formatEarlyEvictionToast(notice) {
+  const adj = notice.adjusted
+    ? `已调短 ${notice.profileLabel} 倒计时 → ${formatMMSS(notice.newExpirySec)}（触发 ${formatMMSS(notice.newActionAtSec)}）`
+    : `已记录样本（当前倒计时 ${formatMMSS(notice.newExpirySec)}）`;
+  return `⏱️ 缓存提前失效 (${formatMMSS(notice.gapSec)} < ${formatMMSS(notice.oldExpirySec)}) · ${adj}`;
 }
 
 function buildToastTipSpec(snap) {

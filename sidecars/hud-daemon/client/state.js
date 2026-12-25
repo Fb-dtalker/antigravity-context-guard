@@ -17,26 +17,73 @@ export function formatK(n) {
   return String(Math.round(num));
 }
 
+export function buildTelemetryEvent(event, extra = {}, { liveCid = '', snap = null } = {}) {
+  const cap = Number(snap?.contextCapTokens) || 0;
+  const fallbackPct = cap > 0 ? Math.round(((snap?.totalContextTokens || 0) / cap) * 100) : 0;
+  return {
+    ts: new Date().toISOString(),
+    event,
+    conversationId: extra.conversationId ?? (liveCid || snap?.conversationId || ''),
+    title: extra.title ?? '',
+    model: extra.model ?? snap?.model ?? '',
+    profileId: extra.profileId ?? '',
+    totalContextTokens: Number(extra.totalContextTokens ?? snap?.totalContextTokens ?? 0) || 0,
+    contextPct: Number(extra.contextPct ?? fallbackPct) || 0,
+    tier: extra.tier ?? '',
+    reason: extra.reason ?? '',
+    presetId: extra.presetId ?? '',
+    focused: Boolean(extra.focused),
+    epochKey: extra.epochKey ?? '',
+  };
+}
+
+export function resolveEffectiveSnapshot(snap, liveCid) {
+  const curCid = String(liveCid || '').trim();
+  if (!snap) {
+    return curCid ? { hasData: false, conversationId: curCid, isSyncing: true } : null;
+  }
+  const snapCid = String(snap.conversationId || '').trim();
+  if (curCid === snapCid) return snap;
+  return {
+    hasData: false,
+    conversationId: curCid,
+    isSyncing: Boolean(curCid),
+    bgSummary: snap.bgSummary || null,
+    statsSummary: snap.statsSummary || null,
+    focusCompactPresets: Array.isArray(snap.focusCompactPresets) ? snap.focusCompactPresets : [],
+    backgroundDetourEnabled: snap.backgroundDetourEnabled,
+    globalIdleBeforeDetourSec: snap.globalIdleBeforeDetourSec,
+    detourGraceSeconds: snap.detourGraceSeconds,
+    detourCompactTarget: null,
+  };
+}
+
 export function computeHudViewModel(
   snap,
   { nowMs = Date.now(), lastSnapshotReceivedAt = 0, streaming = false, autoOn = true, version = '' } = {},
 ) {
   if (!snap || !snap.hasData) {
+    const syncing = Boolean(snap?.isSyncing);
+    const firstTurnStreaming = Boolean(streaming && snap?.conversationId);
     return {
       hasData: false,
-      state: 'ok',
-      ctxLabel: 'CTX 0%',
+      state: firstTurnStreaming ? 'streaming' : 'ok',
+      ctxLabel: syncing ? 'CTX --%' : 'CTX 0%',
       fillPct: 0,
       fillTier: '',
       notchPct: 40,
-      ttlText: '缓存待命',
+      ttlText: firstTurnStreaming ? '● 生成中' : (syncing ? '同步中…' : '缓存待命'),
       infoText: '',
       suggestCompact: false,
       isExpired: false,
       tier: 'light',
-      cacheStatusText: '等待首次对话',
+      cacheStatusText: firstTurnStreaming
+        ? '生成中（本轮结束后开始倒计时）'
+        : (syncing ? '正在读取当前会话上下文' : '等待首次对话'),
       cacheStatusTone: '',
-      nextActionText: '产生首轮对话后开始守护',
+      nextActionText: firstTurnStreaming
+        ? '本轮结束后开始计时'
+        : (syncing ? '同步完成后恢复自动守护' : '产生首轮对话后开始守护'),
       nextActionTone: '',
       hoverFootText: `Context Guard v${version}`,
     };
