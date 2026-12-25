@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-label="Context Guard 3-tier unattended policy engine and local zero-proxy architecture">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0c1220"/>
+      <stop offset="100%" stop-color="#080c15"/>
+    </linearGradient>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrAmb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="arrEm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L9 5 L0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .h1 { fill: #f8fafc; font-size: 18px; font-weight: 700; }
+    .sub { fill: #94a3b8; font-size: 12px; }
+    .col-hd { fill: #cbd5e1; font-size: 12.5px; font-weight: 700; }
+    .card-t { fill: #f1f5f9; font-size: 12px; font-weight: 700; }
+    .card-s { fill: #94a3b8; font-size: 10.5px; }
+    .tier-b { font-size: 10px; font-weight: 700; }
+  </style>
+
+  <rect x="1" y="1" width="958" height="438" rx="16" fill="url(#bg2)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="28" y="36" class="h1">3-Tier Unattended Policy Engine &amp; 100% Local Zero-Proxy Loop</text>
+  <text x="28" y="56" class="sub">Zero dependencies (Node.js ≥ 22 native) · No proxy server, no request interception, zero external telemetry</text>
+
+  <!-- Column Containers -->
+  <rect x="24" y="76" width="242" height="338" rx="12" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+  <text x="40" y="100" class="col-hd">1. Local Signal Inputs</text>
+
+  <rect x="304" y="76" width="322" height="338" rx="12" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+  <text x="320" y="100" class="col-hd">2. Policy Engine (lib/policy.mjs)</text>
+
+  <rect x="664" y="76" width="272" height="338" rx="12" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+  <text x="680" y="100" class="col-hd">3. Native Execution &amp; Guardrails</text>
+
+  <!-- COL 1 -->
+  <rect x="38" y="116" width="214" height="78" rx="9" fill="#131d31" stroke="#38bdf8" stroke-opacity="0.38"/>
+  <text x="52" y="138" fill="#7dd3fc" class="card-t">Transcript Tailer</text>
+  <text x="52" y="157" class="card-s">• Live context tokens &amp; cache hit rate</text>
+  <text x="52" y="175" class="card-s">• Instant refresh on CHECKPOINT</text>
+
+  <rect x="38" y="208" width="214" height="78" rx="9" fill="#131d31" stroke="#38bdf8" stroke-opacity="0.38"/>
+  <text x="52" y="230" fill="#7dd3fc" class="card-t">Customization mtime Shield</text>
+  <text x="52" y="249" class="card-s">• Watches ~/.gemini/config mtime</text>
+  <text x="52" y="267" class="card-s">• Rule edits never shrink model TTL</text>
+
+  <rect x="38" y="300" width="214" height="96" rx="9" fill="#131d31" stroke="#38bdf8" stroke-opacity="0.38"/>
+  <text x="52" y="322" fill="#7dd3fc" class="card-t">Native DOM &amp; Idle Sensing</text>
+  <text x="52" y="341" class="card-s">• Tracks real user idle &amp; streaming</text>
+  <text x="52" y="359" class="card-s">• Filters synthetic clicks (isTrusted)</text>
+  <text x="52" y="377" class="card-s">• Multi-window sidebar visibility check</text>
+
+  <!-- COL 2 -->
+  <rect x="318" y="116" width="294" height="86" rx="9" fill="#231219" stroke="#f87171" stroke-opacity="0.58"/>
+  <rect x="330" y="126" width="90" height="18" rx="9" fill="#451a22"/>
+  <text x="375" y="139" text-anchor="middle" fill="#fca5a5" class="tier-b">≥ 70% HEAVY</text>
+  <text x="430" y="139" fill="#fecaca" class="card-t">~358k+ / 512k</text>
+  <text x="330" y="162" class="card-s">• Idle 5 min (short-TTL models: 2m30s)</text>
+  <text x="330" y="180" fill="#fca5a5" class="card-s">→ Auto hot bare /compact (never keep-alive)</text>
+
+  <rect x="318" y="214" width="294" height="86" rx="9" fill="#221a0f" stroke="#f59e0b" stroke-opacity="0.58"/>
+  <rect x="330" y="224" width="106" height="18" rx="9" fill="#422c0c"/>
+  <text x="383" y="237" text-anchor="middle" fill="#fcd34d" class="tier-b">40%–70% MEDIUM</text>
+  <text x="446" y="237" fill="#fde68a" class="card-t">~205k – 358k</text>
+  <text x="330" y="260" class="card-s">• Idle 10 min (short-TTL models: 3m30s)</text>
+  <text x="330" y="278" fill="#fcd34d" class="card-s">→ Compact hot at 95%+ hit rate → ~30k</text>
+
+  <rect x="318" y="312" width="294" height="88" rx="9" fill="#0d221e" stroke="#34d399" stroke-opacity="0.58"/>
+  <rect x="330" y="322" width="84" height="18" rx="9" fill="#0f3b31"/>
+  <text x="372" y="335" text-anchor="middle" fill="#6ee7b7" class="tier-b">&lt; 40% LIGHT</text>
+  <text x="424" y="335" fill="#a7f3d0" class="card-t">30k – 205k</text>
+  <text x="330" y="358" class="card-s">• Preserve exact verbatim code context</text>
+  <text x="330" y="376" fill="#6ee7b7" class="card-s">→ Keep-alive ≤2x (--model locked / UI detour)</text>
+
+  <!-- COL 3 -->
+  <rect x="678" y="116" width="244" height="86" rx="9" fill="#131f2e" stroke="#f59e0b" stroke-opacity="0.48"/>
+  <text x="692" y="138" fill="#fbbf24" class="card-t">FG &amp; 1s Background Detour</text>
+  <text x="692" y="157" class="card-s">• 5s cancellable banner in active tab</text>
+  <text x="692" y="175" class="card-s">• 1s sidebar detour when idle ≥60s</text>
+  <text x="692" y="192" class="card-s">• Orchestrator sub-model UI fallback</text>
+
+  <rect x="678" y="214" width="244" height="86" rx="9" fill="#131f2e" stroke="#34d399" stroke-opacity="0.48"/>
+  <text x="692" y="236" fill="#6ee7b7" class="card-t">PreToolUse Bloat Guards</text>
+  <text x="692" y="255" class="card-s">• Rewrites &gt;200KB reads to -Tail 120</text>
+  <text x="692" y="273" class="card-s">• Caps bare git log -p to -n 10</text>
+  <text x="692" y="290" class="card-s">• Blocks unbounded recursive dir dumps</text>
+
+  <rect x="678" y="312" width="244" height="88" rx="9" fill="#131f2e" stroke="#a78bfa" stroke-opacity="0.48"/>
+  <text x="692" y="334" fill="#c4b5fd" class="card-t">Circuit Breaker &amp; Adaptive TTL</text>
+  <text x="692" y="353" class="card-s">• 400k soft budget / 1M &amp; 60-step hard cap</text>
+  <text x="692" y="371" class="card-s">• Auto-tightens TTL on true early eviction</text>
+  <text x="692" y="388" class="card-s">• Local 7-day savings telemetry &amp; CLI</text>
+
+  <!-- Arrows -->
+  <line x1="266" y1="158" x2="300" y2="158" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <line x1="266" y1="256" x2="300" y2="256" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrBlue)"/>
+  <line x1="266" y1="354" x2="300" y2="354" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrBlue)"/>
+
+  <line x1="626" y1="158" x2="660" y2="158" stroke="#f59e0b" stroke-width="2" marker-end="url(#arrAmb)"/>
+  <line x1="626" y1="256" x2="660" y2="256" stroke="#f59e0b" stroke-width="2" marker-end="url(#arrAmb)"/>
+  <line x1="626" y1="354" x2="660" y2="354" stroke="#34d399" stroke-width="2" marker-end="url(#arrEm)"/>
+</svg>

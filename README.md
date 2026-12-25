@@ -1,43 +1,129 @@
 # Antigravity Context Guard (`context-guard`)
 
-> 零第三方依赖（Node.js >= 22 原生运行）的 **Google Antigravity** 无人值守上下文缓存与 Token 预算守卫插件。  
-> **核心理念**：你不用盯着上下文条、也不用记得手动 `/compact`——只要你没在立刻跟进，重上下文自动趁热压轻，轻上下文自动静默保活，切走的后台会话同样自动守护。
+简体中文 | [English](README_EN.md)
+
+**v2.3.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% 本地回环 · 零外网** · **MIT License**
+
+> **Google Antigravity 无人值守上下文缓存与 Token 预算守卫插件。**  
+> 你不用盯着上下文进度条，也不用记得切来切去手动 `/compact`——只要你离开一会儿，**重上下文自动趁热压轻，轻上下文自动静默保活，切走的后台会话同样自动守护。**
+
+![Antigravity Context Guard HUD 实装效果](docs/assets/hud-hero.png)
 
 ---
 
-## 核心特性
+## 一、为什么需要它？先算一笔真实 Token 账
 
-1. **三档无人值守空闲策略**（[lib/policy.mjs](lib/policy.mjs) 统一引擎）
-   - **重上下文（≥ 70%，约 358k+ / 512k）**：空闲 **5 分钟**（短缓存模型 2m30s）自动趁热执行原生裸 `/compact`（压完即停，零多余回复轮），直接压回 ~30k。
-   - **中上下文（40% ~ 70%）**：空闲 **10 分钟**（短缓存模型 3m30s）自动趁热执行裸 `/compact`，远早于服务端缓存断崖，吃满 95%+ 缓存命中率完成压缩。
-   - **轻上下文（< 40%，30k ~ 205k）**：保留完整逐字细节不乱压缩，临近失效线时自动静默保活（最多 2 次）。
-2. **多会话后台守护 + 1 秒自动闪切压缩 / Orchestrator 保活兜底**
-   - 当全局空闲 ≥ 60 秒（未在操作 Antigravity）且当前/目标会话均无草稿时，HUD 显示 5 秒可取消预览，原生侧边栏 1 秒闪切到重上下文后台会话发送裸 `/compact` 后立刻切回。
-   - 具备**多窗口侧边栏可见性校验**（只向确实包含该会话的可见窗口派发）与**智能失败冷却**（真实人工打断 60 秒后重试、其余 5 分钟冷却，且忽略脚本自身合成事件防误中断）。严格遵守 40% 分界线：`≥ 40%` 会话默认绝不发 `[cache-keepalive]`（`rescueHeavyWithOnePing: false`）；`< 40%` 后台保活强制锁定原会话 `--model`，遇到 Orchestrator 内部子模型（如 `gemini-helium-xhigh`，不在 `agentapi --model` 白名单内）时自动降级为 1 秒原生 UI 闪切保活，杜绝误切默认模型触发冷重灌。
-3. **规则/插件变更指纹免疫 + 提前失效自适应校准**
-   - 自动扫描全局规则与插件 `mtime`，若两次交互之间发生规则或插件修改，自动归类为「前缀变更」而绝不误缩倒计时；同时保留短间隔前缀变动过滤。
-   - 发生真提前失效时，非阻断悬浮气泡提示并动态收紧该模型倒计时；连续 3 次接近上限命中则缓步放宽。HUD 倒计时旁自动亮起 `实测` 徽标，并支持在战报面板或 CLI 一键恢复默认。
-4. **深空磨砂玻璃 HUD + 常驻 7 天节省战报 + 聚焦 `/compact` 快捷菜单**
-   - 前端采用零依赖声明式 `h()` + 单一 ViewModel 模块化架构（`sidecars/hud-daemon/client/` 下 7 个小文件，Sidecar 启动自动内存拼装，无 `node_modules` 与构建步骤）。
-   - 基于原生 `popover="hint"` Top-Layer 渲染结构化磨砂玻璃悬浮卡（自适应深浅主题，支持 `Esc` 关闭），仅在悬停**失效倒计时**时精准弹出（划过进度条与命中率不误弹），首行直白显示「缓存状态（失效倒计时中 / 即将失效 / 已失效）」、「下一步自动动作」与「本轮净耗」；重上下文已失效时 `/compact` 自动亮琥珀边框提示。
-   - 右侧显眼 **`📊 省 xx`** 按钮常驻展示近 7 天估算省下的冷重灌量，点击（或点击倒计时）即可展开 7 天缓存战报与各模型实测 TTL 管理面板，支持一键「恢复默认」校准重置。
-   - 压缩完成（`CHECKPOINT` 落盘）秒级刷新 `CTX ~xx%` 与空闲计时；`/compact` 支持**左键一键裸压（压完即停）**，**右键或点旁边 `▾`** 弹出聚焦压缩模板。
-5. **高水位预警、净增量预算、空气开关与脏输出拦截**
-   - **≥ 75% / 350k** 持续干活高水位 0-token 提醒；单轮净增量软预算（400k 75%/90% 温和收敛，自动剔除首步不可避免的冷重灌）与硬空气开关（1M 净消耗 / 60 步防死循环）。
-   - `PreToolUse` 自动把大文件（>200KB）/锁文件 `Get-Content` 改写为 `-Tail 120`、给裸 `git log -p` 补 `-n 10`、拦截无界递归列目录。
-6. **全动作遥测 & 7 天省钱战报**
-   - 前后台自动压缩、手动/聚焦压缩、保活、取消、早冷失样本全部落盘本地 `telemetry.jsonl`，随时命令行查看 7 天/全量缓存命中率与省下的冷重灌估算。
+用大模型做长任务开发时，最隐蔽、最肉疼的 Token 账单往往不是你问得多，而是**「缓存过期冷重灌（Cold Refill）」**：
+
+- 大多数模型服务端都对长前缀提供 **Prompt / KV Cache**：缓存热命中时，重读几十万上下文只需要约 **1/10 量级**的极低成本。
+- 但服务端缓存存在有限的存活窗口（不同模型实测约 **5 ~ 26 分钟**）。只要你聊到 **300k** 上下文后去倒杯水、开个短会，或者切到另一个会话干活，缓存就会悄悄过期变冷。
+- 20 分钟后你回来随便补问一句，**整段 300k 上下文会瞬间触发 100% 全价冷重灌**，而且后面每一轮依然背着 300k 继续滚雪球。
+
+![省 Token 核心原理对比图](docs/assets/token-savings-principle.svg)
+
+| 典型场景：300k 上下文会话，离开 20 分钟后再回来续聊 | ❌ 不用插件（放任过期） | ✅ 装上 Context Guard（趁热裸压） |
+| :--- | :--- | :--- |
+| **离开第 10 分钟** | 什么都不发生，静待服务端缓存跨过失效线 | 趁缓存 **95%~99% 热命中**自动发送裸 `/compact`（压完即停，零多余回复），瞬间压回 **~30k** |
+| **第 20 分钟回来发消息** | 触发 **300k 全量冷重灌（100% 重算）** | 就算已过缓存窗，冷启也仅需重灌 **~30k（单次直省 ~90%）** |
+| **后续每轮对话基线** | 继续扛着 300k+ 越滚越重，易撞 512k 强压 | 从 ~30k 轻装继续，推理更快、缓存命中更稳 |
+
+> **为什么把 `40%`（~205k / 512k）划为不可逾越的黄金分界线？**  
+> - **`< 40%` 轻上下文**：绝不过早压缩，保住完整逐字代码与讨论细节；仅在临近缓存失效线前以极低热缓存读开销静默保活（最多 2 次）。  
+> - **`≥ 40%` 中重上下文**：**绝不硬续命把重上下文越养越肥**，离开几分钟立刻趁热裸压回 ~30k，彻底掐断大额冷重灌。
 
 ---
 
-## 环境要求
+## 二、它能替代什么？
+
+如果你以前靠肉眼盯条、手动清理或自己折腾脚本来省额度，Context Guard 可以直接把下面这些繁琐工作全部接管：
+
+| 以前怎么硬扛（被替代的方案） | 装上 Context Guard 之后 |
+| :--- | :--- |
+| 肉眼盯着上下文进度条，忙起来总忘了点 `/compact` | **三档无人值守自动压**：`≥70%` 闲 5m、`40~70%` 闲 10m 自动趁热裸压，压完即停 |
+| 同时开 4~5 个会话并行开发，切走后重会话全部放冷 | **多会话后台 1 秒闪切压缩**：你离开 ≥60 秒时自动闪切过去压完再切回，零打断 |
+| 自己写外部定时脚本发消息保活，结果 300k 重会话被反复续命、还误切到默认模型烧冷重灌 | **严守 40% 红线 + `--model` 强锁 + Orchestrator UI 兜底**，杜绝重会话保活与模型污染 |
+| 靠体感盲猜「模型几分钟过期」，或者改完 Rules 导致缓存失效被误判 | **多模型分档 TTL + 实测自适应校准 + 规则/插件 `mtime` 变更免疫** |
+| 自己搭建重型本地 LLM 反向代理网关做缓存优化 | **零代理、零第三方依赖（Node.js ≥ 22）**，直接原生嵌入 Antigravity 输入框 |
+| Agent 工具死循环或一次性读 500KB 锁文件瞬间撑爆上下文 | **400k 净增软预算 + 1M/60 步硬熔断空气开关 + `PreToolUse` 自动截尾** |
+
+---
+
+## 三、工作原理与 100% 本地零代理架构
+
+Context Guard 不劫持你的模型 API，也不需要任何云端账号。它通过 Antigravity 原生插件机制（Local Sidecar + Lifecycle Hooks）读取本地会话日志与界面状态，在 100% 本地回环中完成感知、决策与执行：
+
+![三档无人值守决策流与本地闭环架构](docs/assets/three-tier-architecture.svg)
+
+### 三档空闲自动策略（[lib/policy.mjs](lib/policy.mjs) 统一引擎）
+
+| 上下文水位（/ 512k） | 常规长缓存模型（Gemini Neon / Carbon） | 短缓存模型（Hydrogen / Claude） | 自动执行动作（零人工干预） |
+| :--- | :--- | :--- | :--- |
+| **≥ 70%（~358k+）** | **空闲 5 分钟** | 空闲 2m30s | **自动趁热裸 `/compact`**（压完即停，直接瘦身至 ~30k） |
+| **40% ~ 70%（~205k ~ 358k）** | **空闲 10 分钟** | 空闲 3m30s | **自动趁热裸 `/compact`**，吃满 95%+ 热命中完成压缩 |
+| **< 40%（30k ~ 205k）** | 临近失效线（默认 20m） | 临近 3m30s | **不乱压缩**，自动静默保活最多 2 次，留住完整细节 |
+
+### 四项关键防呆与防误杀机制
+
+1. **只响应真实人工操作，绝不抢方向盘**：所有自动动作触发前都先出 **5 秒可取消倒计时条**；输入框有草稿或正在生成时自动跳过；严格过滤 `isTrusted` 合成事件，后台闪切期间只要你动一下键盘/鼠标立即回切避让，失败后进入冷却（用户打断 60s / 其他 5m）自动重试而非永久拉黑。
+2. **Orchestrator 编排混跑模式原生兼容**：`< 40%` 轻上下文后台保活强制锁定原会话 `--model`；遇到 Orchestrator 内部子模型（如 `gemini-helium-xhigh`，不在 `agentapi --model` 白名单内）时，自动降级为全局空闲 ≥60s 时的 **1 秒原生 UI 闪切保活**，完整保留界面所选模型，杜绝切回默认模型引发 0% 命中冷重灌。
+3. **规则/插件变更指纹免疫 + 实测 TTL 自适应**：自动扫描 `~/.gemini/config` 下规则与插件 `mtime`，若两次交互之间改过规则/插件，缓存失效自动归类为「前缀变更」而**绝不误缩倒计时**；遇到真实服务端提前失效则非阻断气泡提示并收紧该模型 TTL，连续 3 次接近上限命中再缓步放宽。
+4. **净增量软硬预算 + 脏输出自动拦截**：自动剔除缓存读与首步冷重灌，只盯住本轮真实新增工作消耗（400k 软收敛 / 1M 或 60 步硬熔断防死循环）；`PreToolUse` 自动把 `>200KB` 大文件/锁文件 `Get-Content` 改写为 `-Tail 120`、给裸 `git log -p` 补 `-n 10`、拦截无界 `dir /s` / `tree /f`。
+
+---
+
+## 四、界面与交互效果一览
+
+### 1. 四种典型状态条：文案直白清晰，一眼看懂下一步会发生什么
+
+![四种典型运行状态一览](docs/assets/hud-states.png)
+
+- **精准悬停不打扰**：划过 `CTX` 进度条与命中率绝不乱弹浮层；**仅悬停在倒计时上**才弹出深空磨砂玻璃状态卡（基于原生 Top-Layer `popover="hint"`，自适应深浅主题，按 `Esc` 随时收起）。
+- **压缩完秒级刷新**：监听 `CHECKPOINT` 事件，`/compact` 落盘瞬间自动更新 `CTX ~xx%` 并重置空闲计时。
+
+### 2. 常驻 7 天省钱战报 & 各模型实测 TTL 一键校准管理
+
+![近 7 天缓存战报与校准管理面板](docs/assets/hud-stats-panel.png)
+
+- HUD 右侧常驻 **`📊 省 xx`** 按钮，一眼看到近 7 天估算省下的冷重灌量。
+- 点击按钮（或点击倒计时）展开完整战报与各模型实测失效时间线，若某模型偶发异常收紧，直接点 **`恢复默认`** 一键复位。
+
+### 3. 多会话后台守护列表 & 聚焦 `/compact ▾` 模板菜单
+
+![多会话后台守护与聚焦压缩菜单](docs/assets/hud-menus.png)
+
+- **左图 · 后台守护列表**：切走的会话在后台继续实时追踪水位与倒计时，全局空闲 ≥60s 自动排队 1 秒闪切压缩；点击任意行可一键直达该会话（多窗口自动校验侧边栏可见性）。
+- **右图 · 聚焦压缩菜单**：`/compact` 支持**左键一键裸压（压完即停）**，**右键或点 `▾`** 展开「任务聚焦」「架构聚焦」与自定义保留要点输入。
+
+### 4. 命令行 7 天 / 全量量化战报
+
+随时在终端运行 `node ~/.gemini/config/plugins/context-guard/scripts/report.mjs`，本地量化核对省下的每一笔 Token：
+
+```text
+=== Context Guard 缓存与省钱战报 (最近 7 天) ===
+统计轮次: 42 轮 | 综合缓存命中率: 96.4%
+累计缓存读: 18.42M | 增量工作消耗: 1.94M | 冷重灌: 210k
+
+--- 自动与手动守护动作 ---
+自动压缩: 6 次 (前台 4 / 后台闪切 2) | 手动/聚焦压缩: 2 次 (其中聚焦 1) | 取消: 1
+轻保活: 5 次 (前台 2 / 后台API 2 / 后台闪切 1 / 抢救 0) | 绕道跳过/失败: 0/0
+保守估算省下冷重灌: 1.26M tokens | 保活护航上下文: 640k tokens
+早冷失校准触发: 2 次 | 短间隔前缀变动过滤: 1 次
+
+--- 各模型实测 TTL 档位 ---
+• Gemini Neon (gemini-neon): 失效 15m [实测校准, 默认 26m] | 压缩线 5m/10m | 早失 4 次 | 最长热命中 14m02s
+• Gemini Carbon (gemini-carbon): 失效 26m [默认档, 默认 26m] | 压缩线 5m/10m | 早失 0 次 | 最长热命中 21m18s
+• Gemini Hydrogen (gemini-hydrogen): 失效 6m [默认档, 默认 6m] | 压缩线 2m30s/3m30s | 早失 0 次 | 最长热命中 5m10s
+• Claude Sonnet / Opus (claude): 失效 5m [默认档, 默认 5m] | 压缩线 2m30s/3m30s | 早失 0 次 | 最长热命中 4m45s
+```
+
+---
+
+## 五、30 秒快速安装
+
+### 环境要求
 
 - **Google Antigravity** 桌面端
-- **Node.js >= 22.0.0**（使用原生 `fetch`、`WebSocket`、`node:test`，零第三方依赖）
-
----
-
-## 快速安装
+- **Node.js ≥ 22.0.0**（使用原生 `fetch`、`WebSocket`、`node:test`，**零 `node_modules`、零构建步骤**）
 
 ### Windows (PowerShell)
 
@@ -56,8 +142,8 @@ chmod +x install.sh uninstall.sh
 ./install.sh
 ```
 
-> 安装脚本会自动先运行全部单元测试（`node --test tests/*.test.mjs`），通过后部署至 `~/.gemini/config/plugins/context-guard`，并无损初始化持久化配置 `~/.gemini/antigravity/plugin_data/context-guard/config.json`。  
-> 随后在 Antigravity 插件管理器中启用 **Context Guard**（或重启 Antigravity）即可在输入框上方看到 HUD。
+> 安装脚本会先自动执行全套单元测试（`node --test tests/*.test.mjs`），全部通过后再部署至 `~/.gemini/config/plugins/context-guard`，并无损初始化持久化配置 `~/.gemini/antigravity/plugin_data/context-guard/config.json`。  
+> 安装完成后，在 Antigravity 插件管理器中启用 **Context Guard**（或重启 Antigravity），即可在输入框上方看到 HUD。
 
 ### 卸载
 
@@ -73,48 +159,52 @@ pwsh -File .\uninstall.ps1
 
 ---
 
-## 常用命令与配置
+## 六、常用命令与配置速查
 
-### 查看 7 天 / 全量缓存与省钱战报
+### 命令行工具
 
 ```bash
-# 最近 7 天
+# 查看近 7 天缓存与省钱战报
 node ~/.gemini/config/plugins/context-guard/scripts/report.mjs
 
-# 全量累计 / JSON 输出 / 重置某模型实测校准
+# 查看全量累计 / 30 天 JSON / 一键重置某模型（或全部）实测 TTL 校准
 node ~/.gemini/config/plugins/context-guard/scripts/report.mjs --all
 node ~/.gemini/config/plugins/context-guard/scripts/report.mjs --days 30 --json
 node ~/.gemini/config/plugins/context-guard/scripts/report.mjs --reset-ttl gemini-neon
-```
+node ~/.gemini/config/plugins/context-guard/scripts/report.mjs --reset-ttl all
 
-### 运行单元测试
-
-```bash
+# 运行项目单元测试（含策略引擎、纯 ViewModel 状态机、单文件行数护栏）
 npm test
 ```
 
-### 持久化配置文件
+### 持久化配置参数
 
-路径：`~/.gemini/antigravity/plugin_data/context-guard/config.json`（schema `v7`，升级时自动无损迁移并保留你的已校准 TTL）。
+配置文件路径：`~/.gemini/antigravity/plugin_data/context-guard/config.json`（schema `v7`，版本升级时自动无损迁移并完整保留已校准的实测 TTL）。
 
 | 配置节 | 关键参数 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `idleAutoCompact` | `heavyRatio` / `heavyIdleSec` | `0.70` / `300s` (5m) | 重上下文空闲自动裸 `/compact` |
-| `idleAutoCompact` | `moderateRatio` / `moderateIdleSec` | `0.40` / `600s` (10m) | 中上下文空闲自动裸 `/compact` |
-| `idleAutoCompact` | `globalIdleBeforeDetourSec` / `detourFailureCooldownSec` | `60s` / `300s` | 后台闪切静默门槛与失败冷却 |
+| `idleAutoCompact` | `heavyRatio` / `heavyIdleSec` | `0.70` / `300s` (5m) | 重上下文空闲自动趁热裸 `/compact` |
+| `idleAutoCompact` | `moderateRatio` / `moderateIdleSec` | `0.40` / `600s` (10m) | 中上下文空闲自动趁热裸 `/compact` |
+| `idleAutoCompact` | `globalIdleBeforeDetourSec` / `detourFailureCooldownSec` | `60s` / `300s` | 后台 1s 闪切全局静默门槛与失败冷却 |
+| `backgroundKeeper` | `rescueHeavyWithOnePing` | `false` | 严格关闭 `≥40%` 重会话保活（仅允许压轻） |
 | `highWaterGuard` | `contextRatioThreshold` / `minContextTokens` | `0.75` / `350000` | 持续高频干活高水位 0-token 提醒 |
-| `hud` | `maxKeepWarmPings` / `compactInstruction` | `2` / `""` | `<40%` 最多保活次数；留空=原生压完即停 |
-| `softTokenBudget` | `turnNetTokenBudget` | `400000` | 单轮新增净消耗软预算（不含缓存读与冷重灌） |
-| `hardCircuitBreaker` | `maxTurnNetTokens` / `maxInvocationsPerTurn` | `1000000` / `60` | 防止工具调用死循环的硬熔断阈值 |
+| `hud` | `maxKeepWarmPings` / `compactInstruction` | `2` / `""` | `<40%` 最多保活次数；留空 = 压完即停 |
+| `softTokenBudget` | `turnNetTokenBudget` | `400000` | 单轮真实新增净消耗软预算（不含缓存读与冷重灌） |
+| `hardCircuitBreaker` | `maxTurnNetTokens` / `maxInvocationsPerTurn` | `1000000` / `60` | 防止工具死循环的硬熔断空气开关 |
 
-> 可选进阶：如需对本机不常用的重型插件做「禁用降前缀 + 按需唤醒索引」，可参考 [examples/dormant-plugins.example.md](examples/dormant-plugins.example.md) 追加到你的 `rules/AGENTS.md`。
+> **可选进阶 · 降前缀提速**：如果你装了较多不常用的重型 MCP/技能插件，可将其保持休眠以显著压缩每轮固定系统前缀，再参考 [examples/dormant-plugins.example.md](examples/dormant-plugins.example.md) 在 `rules/AGENTS.md` 中添加「按需唤醒索引」。
 
 ---
 
-## 隐私与安全声明
+## 七、模块架构与隐私安全声明
 
-- **100% 本地运行、零外网遥测**：插件仅通过本机回环接口与 Antigravity 本地语言服务及 DevTools 端口通信，不向任何外部服务器发送对话内容、日志或统计数据。
-- **不存储密钥**：配置与本地遥测文件（`config.json`、`ttl-calibration.json`、`telemetry.jsonl`）仅记录模型名、时间戳与纯数字 Token/缓存统计。
+### 精简零依赖架构
+- **后端核心**（`lib/`）：按职责拆分为策略引擎（`policy.mjs`）、Transcript 解析（`transcript.mjs`）、自适应 TTL 与规则指纹盾（`adaptive-ttl.mjs`）、后台守护（`bg-keeper.mjs`）、Hook 核心（`hooks-core.mjs`）与统计引擎（`stats.mjs`）。
+- **前端 HUD**（`sidecars/hud-daemon/client/`）：声明式 `h()` 微原语（`dom.js`）+ 纯 ES 模块单一 ViewModel（`state.js`，直接被 `node:test` 单测覆盖）+ 原生 CSS Nesting（`hud.css`）+ 独立浮层/菜单/自动机共 8 个单职责小文件，Sidecar 启动时内存拼装，且单测内置 `≤ 400` 行单文件防膨胀护栏。
+
+### 隐私与安全声明
+- **100% 本地运行、零外网遥测**：插件仅通过本机回环接口与 Antigravity 本地语言服务及 DevTools 端口通信，绝不向任何外部服务器发送对话内容、日志或统计数据。
+- **零密钥落盘**：配置与本地遥测文件（`config.json`、`ttl-calibration.json`、`telemetry.jsonl`）仅记录模型名、时间戳与纯数字 Token/缓存统计。
 
 ---
 
