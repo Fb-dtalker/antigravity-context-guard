@@ -15,7 +15,7 @@ mkdir -p \
   "$TARGET_ROOT/lib" \
   "$TARGET_ROOT/rules" \
   "$TARGET_ROOT/scripts" \
-  "$TARGET_ROOT/sidecars/hud-daemon" \
+  "$TARGET_ROOT/sidecars/hud-daemon/client" \
   "$DATA_ROOT"
 
 cp -f "$SOURCE_ROOT/plugin.json" "$TARGET_ROOT/plugin.json"
@@ -27,7 +27,8 @@ cp -f "$SOURCE_ROOT"/lib/*.mjs "$TARGET_ROOT/lib/"
 cp -f "$SOURCE_ROOT"/scripts/*.mjs "$TARGET_ROOT/scripts/"
 cp -f "$SOURCE_ROOT/sidecars/hud-daemon/sidecar.json" "$TARGET_ROOT/sidecars/hud-daemon/sidecar.json"
 cp -f "$SOURCE_ROOT/sidecars/hud-daemon/main.mjs" "$TARGET_ROOT/sidecars/hud-daemon/main.mjs"
-cp -f "$SOURCE_ROOT/sidecars/hud-daemon/hud-client.js" "$TARGET_ROOT/sidecars/hud-daemon/hud-client.js"
+cp -f "$SOURCE_ROOT"/sidecars/hud-daemon/client/* "$TARGET_ROOT/sidecars/hud-daemon/client/"
+rm -f "$TARGET_ROOT/sidecars/hud-daemon/hud-client.js"
 
 CONTEXT_GUARD_DATA_DIR="$DATA_ROOT" node --input-type=module -e "
 import { pathToFileURL } from 'node:url';

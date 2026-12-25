@@ -29,6 +29,8 @@ import {
   resetProfileCalibration,
 } from '../lib/adaptive-ttl.mjs';
 import { computeTelemetryStats, buildHudStatsSummary } from '../lib/stats.mjs';
+import { computeHudViewModel, formatMMSS, formatK } from '../sidecars/hud-daemon/client/state.js';
+import { assembleHudClientSource } from '../sidecars/hud-daemon/main.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -717,9 +719,48 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   );
   assert.equal(cliResetOut.ok, true);
 
-  // HUD v2.2.0 script compiles cleanly, uses clear plain-Chinese status labels, next-action + stats panel + Orchestrator detour keepalive
-  const src = fs.readFileSync(path.join(ROOT, 'sidecars', 'hud-daemon', 'hud-client.js'), 'utf8');
-  assert.doesNotThrow(() => new vm.Script(src, { filename: 'hud-client.js' }));
+  // Modular HUD v2.3.0 client: pure ViewModel unit tests + zero-dep IIFE assembly + per-file size guardrail
+  assert.equal(formatMMSS(125), '02:05');
+  assert.equal(formatMMSS(3665), '1:01:05');
+  assert.equal(formatK(1_260_000), '1.26M');
+  const vmWarm = computeHudViewModel(
+    {
+      hasData: true,
+      totalContextTokens: 290_000,
+      contextCapTokens: 512_000,
+      lastPlannerAtMs: 1_000_000,
+      rollingCacheHitRate: 0.99,
+      profile: { expirySec: 900, warnAtSec: 576, actionAtSec: 720, compactIdleModerateSec: 600, compactIdleHeavySec: 300 },
+    },
+    { nowMs: 1_000_000 + 180_000, streaming: false, autoOn: true, version: '2.3.0' },
+  );
+  assert.equal(vmWarm.state, 'ok');
+  assert.match(vmWarm.ttlText, /^⚡ 失效倒计时 12:00$/);
+  assert.match(vmWarm.nextActionText, /07:00 后自动裸 \/compact/);
+  assert.equal(vmWarm.suggestCompact, false);
+
+  const vmExpired = computeHudViewModel(
+    {
+      hasData: true,
+      totalContextTokens: 290_000,
+      contextCapTokens: 512_000,
+      lastPlannerAtMs: 1_000_000,
+      profile: { expirySec: 900, warnAtSec: 576, actionAtSec: 720, compactIdleModerateSec: 600, compactIdleHeavySec: 300 },
+    },
+    { nowMs: 1_000_000 + 1200_000, streaming: false, autoOn: true, version: '2.3.0' },
+  );
+  assert.equal(vmExpired.state, 'cold');
+  assert.match(vmExpired.ttlText, /^❄ 已失效 · 空闲 20:00$/);
+  assert.equal(vmExpired.suggestCompact, true);
+
+  const clientDir = path.join(ROOT, 'sidecars', 'hud-daemon', 'client');
+  for (const name of fs.readdirSync(clientDir)) {
+    const lineCount = fs.readFileSync(path.join(clientDir, name), 'utf8').split(/\r?\n/).length;
+    assert.ok(lineCount <= 400, `HUD client module ${name} exceeded 400 lines (${lineCount})`);
+  }
+
+  const src = assembleHudClientSource();
+  assert.doesNotThrow(() => new vm.Script(src, { filename: 'hud-client-assembled.js' }));
   assert.match(src, /executeDetourCompact/);
   assert.match(src, /isTrustedUserEvent/);
   assert.match(src, /localRetryAfterMs/);
@@ -732,6 +773,7 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   assert.match(src, /renderStatsPanel/);
   assert.match(src, /reset_ttl_profile/);
   assert.match(src, /bg_keepalive_detour/);
+  assert.match(src, /cg-stats-btn/);
   assert.match(src, /data-suggest/);
   assert.match(src, /\.cg-stats-panel\[hidden\]/);
   assert.doesNotMatch(src, /已冷/);
@@ -739,7 +781,6 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   assert.match(src, /drainEvents/);
   assert.match(src, /getVisibleSidebarConversationIds/);
   assert.match(src, /renderCmpMenu/);
-  assert.match(src, /bindGlassTip/);
   assert.match(src, /popover', 'hint'/);
   assert.doesNotMatch(src, /\.\s*title\s*=/);
   assert.match(src, /\.cg-toast\[hidden\]/);

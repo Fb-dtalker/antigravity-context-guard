@@ -30,8 +30,42 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HUD_VERSION = '2.2.0';
-const HUD_CLIENT_SOURCE = fs.readFileSync(path.join(__dirname, 'hud-client.js'), 'utf8');
+const HUD_VERSION = '2.3.0';
+const HUD_CLIENT_PARTS = ['dom.js', 'state.js', 'composer.js', 'popover.js', 'panels.js', 'auto.js', 'index.js'];
+
+/**
+ * Assembles the modular `client/` files (CSS + 6 small JS modules) into one
+ * idempotent browser IIFE at daemon startup — zero build step, zero node_modules.
+ */
+export function assembleHudClientSource({
+  version = HUD_VERSION,
+  clientDir = path.join(__dirname, 'client'),
+} = {}) {
+  const css = fs.readFileSync(path.join(clientDir, 'hud.css'), 'utf8');
+  const body = HUD_CLIENT_PARTS.map((name) => {
+    const raw = fs.readFileSync(path.join(clientDir, name), 'utf8');
+    return `// --- ${name} ---\n${raw.replace(/^export\s+/gm, '')}`;
+  }).join('\n\n');
+
+  return [
+    '(function (root) {',
+    "  'use strict';",
+    `  const HUD_VERSION = ${JSON.stringify(version)};`,
+    '  const G = root || (typeof globalThis !== "undefined" ? globalThis : window);',
+    '  if (!G || !G.document) return;',
+    '  const doc = G.document;',
+    '  const win = G.window || G;',
+    '  if (G.__agCtxGuardHud && typeof G.__agCtxGuardHud.destroy === "function") {',
+    '    if (G.__agCtxGuardVersion === HUD_VERSION && doc.querySelector(\'[data-ag-ctx-guard="1"]\')) return;',
+    '    try { G.__agCtxGuardHud.destroy(); } catch {}',
+    '  }',
+    `  const CSS = ${JSON.stringify(css)};`,
+    body,
+    '})(typeof globalThis !== "undefined" ? globalThis : window);',
+  ].join('\n');
+}
+
+const HUD_CLIENT_SOURCE = assembleHudClientSource();
 const UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const ALLOWED_HUD_EVENTS = new Set([
   'auto_compact_fg',

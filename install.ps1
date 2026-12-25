@@ -27,6 +27,7 @@ $dirs = @(
     (Join-Path $TargetRoot 'rules'),
     (Join-Path $TargetRoot 'scripts'),
     (Join-Path $TargetRoot 'sidecars\hud-daemon'),
+    (Join-Path $TargetRoot 'sidecars\hud-daemon\client'),
     $DataRoot
 )
 foreach ($d in $dirs) {
@@ -42,7 +43,9 @@ Copy-Item -Force (Join-Path $SourceRoot 'lib\*.mjs') (Join-Path $TargetRoot 'lib
 Copy-Item -Force (Join-Path $SourceRoot 'scripts\*.mjs') (Join-Path $TargetRoot 'scripts')
 Copy-Item -Force (Join-Path $SourceRoot 'sidecars\hud-daemon\sidecar.json') (Join-Path $TargetRoot 'sidecars\hud-daemon\sidecar.json')
 Copy-Item -Force (Join-Path $SourceRoot 'sidecars\hud-daemon\main.mjs') (Join-Path $TargetRoot 'sidecars\hud-daemon\main.mjs')
-Copy-Item -Force (Join-Path $SourceRoot 'sidecars\hud-daemon\hud-client.js') (Join-Path $TargetRoot 'sidecars\hud-daemon\hud-client.js')
+Copy-Item -Force (Join-Path $SourceRoot 'sidecars\hud-daemon\client\*') (Join-Path $TargetRoot 'sidecars\hud-daemon\client')
+$legacyHud = Join-Path $TargetRoot 'sidecars\hud-daemon\hud-client.js'
+if (Test-Path $legacyHud) { Remove-Item -Force $legacyHud }
 
 # Seed persistent config non-destructively (independent of caller CWD)
 $env:CONTEXT_GUARD_DATA_DIR = $DataRoot
