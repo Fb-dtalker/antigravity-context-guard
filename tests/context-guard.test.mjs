@@ -18,6 +18,9 @@ import {
   buildBgSummary,
   loadAutoPrefs,
   saveAutoPref,
+  isKeepAliveSkippedForEpoch,
+  loadKeepAliveSkips,
+  saveKeepAliveSkip,
   resolveAgentApiCommand,
   isAgentApiModelUnsupported,
 } from '../lib/bg-keeper.mjs';
@@ -29,8 +32,21 @@ import {
   resetProfileCalibration,
 } from '../lib/adaptive-ttl.mjs';
 import { computeTelemetryStats, buildHudStatsSummary } from '../lib/stats.mjs';
-import { computeHudViewModel, resolveEffectiveSnapshot, formatMMSS, formatK } from '../sidecars/hud-daemon/client/state.js';
-import { assembleHudClientSource, isEligibleAntigravityPage, selectDetourAssignmentForPages } from '../sidecars/hud-daemon/main.mjs';
+import {
+  computeHudViewModel,
+  resolveEffectiveSnapshot,
+  resolveEffectiveKeepAliveSkipped,
+  reconcileKeepAliveOverrides,
+  filterBgSummaryWithOverrides,
+  formatMMSS,
+  formatK,
+} from '../sidecars/hud-daemon/client/state.js';
+import {
+  assembleHudClientSource,
+  buildConversationSnapshot,
+  isEligibleAntigravityPage,
+  selectDetourAssignmentForPages,
+} from '../sidecars/hud-daemon/main.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1346,4 +1362,328 @@ test('multi-window, split-pane, streaming scope, non-composer cleanup, and detou
   assert.equal(doc.querySelector('[data-ag-ctx-guard="1"]'), null);
 
   win.__agCtxGuardHud.destroy();
+});
+
+test('light-context manual stop-keepalive (<40%): policy, epoch persistence, auto-resume, HUD pill, and bg menu', () => {
+  const neon = resolveModelProfile('gemini-4-neon-xhigh', DEFAULT_CONFIG);
+  const cid = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const cidLightBg = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const cidHeavyBg = 'cccccccc-3333-4333-8333-333333333333';
+  const nowMs = 1_750_000_000_000;
+  const t1 = nowMs - 1250 * 1000; // idle 1250s (> 1200s actionAtSec, < 1560s expirySec)
+  const t2 = nowMs - 120 * 1000;  // newer turn after user resumed
+
+  // 1. Policy: keepAliveSkipped stops <40% keepalive, never blocks >=40% auto-compact
+  const lightSkipped = evaluateIdleAction({
+    totalContextTokens: 120_000,
+    contextCapTokens: 512_000,
+    idleSec: 1250,
+    profile: neon,
+    config: DEFAULT_CONFIG,
+    keepAliveSkipped: true,
+  });
+  assert.equal(lightSkipped.action, 'none');
+  assert.equal(lightSkipped.reason, 'keepalive-skipped-by-user');
+
+  const modWithSkipFlag = evaluateIdleAction({
+    totalContextTokens: 250_000,
+    contextCapTokens: 512_000,
+    idleSec: 650,
+    profile: neon,
+    config: DEFAULT_CONFIG,
+    keepAliveSkipped: true,
+  });
+  assert.equal(modWithSkipFlag.action, 'compact');
+  assert.equal(modWithSkipFlag.tier, 'moderate');
+
+  // 2. Epoch-scoped persistence & auto-resume in bg-keeper
+  const tmpDir = mkTmpDir();
+  assert.deepEqual(loadKeepAliveSkips(tmpDir), {});
+  saveKeepAliveSkip(tmpDir, 'not-a-uuid', t1);
+  assert.deepEqual(loadKeepAliveSkips(tmpDir), {});
+  saveKeepAliveSkip(tmpDir, cidLightBg, t1);
+  assert.equal(loadKeepAliveSkips(tmpDir)[cidLightBg], t1);
+  assert.equal(isKeepAliveSkippedForEpoch(t1, t1), true);
+  assert.equal(isKeepAliveSkippedForEpoch(t1, t2), false);
+
+  const bgLightStats = {
+    exists: true,
+    lastPlannerStepIndex: 4,
+    model: 'gemini-4-neon-xhigh',
+    totalContextTokens: 120_000,
+    lastPlannerAtMs: t1,
+    idleSec: 1250,
+    consecutiveKeepAlivePings: 0,
+    isPostCompactEstimate: false,
+  };
+  const skips = loadKeepAliveSkips(tmpDir);
+  // Skipped at epoch t1 -> excluded from background keeper & badge
+  assert.equal(
+    evaluateBackgroundConversation({
+      conversation: { id: cidLightBg, title: 'Finished Light Task' },
+      stats: bgLightStats,
+      config: DEFAULT_CONFIG,
+      nowMs,
+      keepAliveSkips: skips,
+    }),
+    null,
+  );
+  // New real message advances lastPlannerAtMs to t2 > t1 -> auto-resumes!
+  const resumedBg = evaluateBackgroundConversation({
+    conversation: { id: cidLightBg, title: 'Finished Light Task' },
+    stats: { ...bgLightStats, lastPlannerAtMs: t2, idleSec: 120 },
+    config: DEFAULT_CONFIG,
+    nowMs,
+    keepAliveSkips: skips,
+  });
+  assert.ok(resumedBg);
+  assert.equal(resumedBg.action, 'monitor');
+  assert.equal(resumedBg.lastPlannerAtMs, t2);
+  const summaryWithTs = buildBgSummary([resumedBg]);
+  assert.equal(summaryWithTs.items[0].lastPlannerAtMs, t2);
+
+  // Heavy >=40% session is NEVER suppressed by keepAliveSkips
+  saveKeepAliveSkip(tmpDir, cidHeavyBg, t1);
+  const heavyEval = evaluateBackgroundConversation({
+    conversation: { id: cidHeavyBg, title: 'Heavy Task' },
+    stats: { ...bgLightStats, totalContextTokens: 360_000, lastPlannerAtMs: nowMs - 360 * 1000, idleSec: 360 },
+    config: DEFAULT_CONFIG,
+    nowMs,
+    keepAliveSkips: loadKeepAliveSkips(tmpDir),
+  });
+  assert.ok(heavyEval);
+  assert.equal(heavyEval.action, 'detour-compact');
+
+  // Clearing skip removes key cleanly
+  saveKeepAliveSkip(tmpDir, cidLightBg, 0);
+  assert.equal(cidLightBg in loadKeepAliveSkips(tmpDir), false);
+
+  // 3. Pure ViewModel & override helpers
+  const baseLightSnap = {
+    hasData: true,
+    conversationId: cid,
+    model: 'gemini-4-neon-xhigh',
+    profile: { id: 'gemini-neon', label: 'Gemini Neon', warnAtSec: 960, actionAtSec: 1200, expirySec: 1560, compactIdleModerateSec: 600, compactIdleHeavySec: 300, autoEnabledByDefault: true },
+    totalContextTokens: 120_000,
+    contextCapTokens: 512_000,
+    lastPlannerAtMs: t1,
+    idleSec: 1250,
+    rollingCacheHitRate: 0.96,
+    consecutiveKeepAlivePings: 0,
+    maxKeepWarmPings: 2,
+    minKeepWarmTokens: 30_000,
+    autoCompactContextRatio: 0.40,
+    heavyCompactContextRatio: 0.70,
+    keepAliveSkippedEpochMs: 0,
+  };
+  const vmArmed = computeHudViewModel(baseLightSnap, { nowMs, autoOn: true, version: '2.4.0' });
+  assert.equal(vmArmed.showKeepAliveToggle, true);
+  assert.equal(vmArmed.keepAliveSkipped, false);
+  assert.equal(vmArmed.keepAliveLabel, '保活 0/2');
+  assert.equal(vmArmed.infoText, '命中 96%');
+
+  const vmSkipped = computeHudViewModel({ ...baseLightSnap, keepAliveSkippedEpochMs: t1 }, { nowMs, autoOn: true, version: '2.4.0' });
+  assert.equal(vmSkipped.showKeepAliveToggle, true);
+  assert.equal(vmSkipped.keepAliveSkipped, true);
+  assert.equal(vmSkipped.keepAliveLabel, '已停保活');
+  assert.match(vmSkipped.nextActionText, /本轮已停保活/);
+
+  // Auto-resume when lastPlannerAtMs > keepAliveSkippedEpochMs
+  const vmAutoResumed = computeHudViewModel({ ...baseLightSnap, lastPlannerAtMs: t2, idleSec: 120, keepAliveSkippedEpochMs: t1 }, { nowMs, autoOn: true, version: '2.4.0' });
+  assert.equal(vmAutoResumed.keepAliveSkipped, false);
+  assert.equal(vmAutoResumed.keepAliveLabel, '保活 0/2');
+
+  // Toggle hidden when <30k, >=40%, expired, streaming, !autoOn, or pings exhausted
+  assert.equal(computeHudViewModel({ ...baseLightSnap, totalContextTokens: 20_000 }, { nowMs, autoOn: true }).showKeepAliveToggle, false);
+  assert.equal(computeHudViewModel({ ...baseLightSnap, totalContextTokens: 250_000 }, { nowMs, autoOn: true }).showKeepAliveToggle, false);
+  assert.equal(computeHudViewModel({ ...baseLightSnap, lastPlannerAtMs: nowMs - 2000 * 1000 }, { nowMs, autoOn: true }).showKeepAliveToggle, false);
+  assert.equal(computeHudViewModel(baseLightSnap, { nowMs, autoOn: true, streaming: true }).showKeepAliveToggle, false);
+  assert.equal(computeHudViewModel(baseLightSnap, { nowMs, autoOn: false }).showKeepAliveToggle, false);
+  assert.equal(computeHudViewModel({ ...baseLightSnap, consecutiveKeepAlivePings: 2 }, { nowMs, autoOn: true }).showKeepAliveToggle, false);
+
+  // Override reconciliation & optimistic bg filtering
+  const overrides = new Map([[cid, { conversationId: cid, skipEpochMs: t1, expiresAt: nowMs + 8000 }]]);
+  assert.equal(resolveEffectiveKeepAliveSkipped(baseLightSnap, overrides.get(cid), nowMs), true);
+  assert.equal(resolveEffectiveKeepAliveSkipped({ ...baseLightSnap, lastPlannerAtMs: t2 }, overrides.get(cid), nowMs), false);
+  reconcileKeepAliveOverrides(overrides, { ...baseLightSnap, keepAliveSkippedEpochMs: t1 }, nowMs);
+  assert.equal(overrides.size, 0);
+
+  const bgMixed = {
+    monitoredCount: 2,
+    needsCompactCount: 1,
+    keptAliveCount: 1,
+    items: [
+      { conversationId: cidLightBg, title: 'LightBG', contextPct: 24, remainingSec: 400, tier: 'light', lastPlannerAtMs: t1, pings: 1, maxPings: 2, needsCompact: false },
+      { conversationId: cidHeavyBg, title: 'HeavyBG', contextPct: 72, remainingSec: 300, tier: 'heavy', lastPlannerAtMs: t1, pings: 0, maxPings: 2, needsCompact: true },
+    ],
+  };
+  const bgOv = new Map([[cidLightBg, { conversationId: cidLightBg, skipEpochMs: t1, expiresAt: nowMs + 8000 }]]);
+  const bgFiltered = filterBgSummaryWithOverrides(bgMixed, bgOv, nowMs);
+  assert.equal(bgFiltered.monitoredCount, 1);
+  assert.equal(bgFiltered.items.length, 1);
+  assert.equal(bgFiltered.items[0].conversationId, cidHeavyBg);
+
+  // 4. Assembled HUD IIFE mock-DOM test: click pill cancels active keepalive grace, emits event, undo, auto-resume, and bg menu inline button
+  class ClickEl {
+    constructor(tag) {
+      this.tagName = String(tag || 'DIV').toUpperCase();
+      this.attrs = new Map();
+      this.style = { setProperty: () => {} };
+      this.children = [];
+      this.parentElement = null;
+      this.hidden = false;
+      this.offsetParent = {};
+      this._text = '';
+      this.listeners = new Map();
+    }
+    get isConnected() { let c = this; while (c.parentElement) c = c.parentElement; return c.tagName === 'HTML'; }
+    get className() { return this.attrs.get('class') || ''; }
+    set className(v) { this.attrs.set('class', String(v)); }
+    get id() { return this.attrs.get('id') || ''; }
+    set id(v) { this.attrs.set('id', String(v)); }
+    get textContent() { return this.children.length > 0 ? this.children.map((c) => c.textContent).join('') : this._text; }
+    set textContent(v) { this.children = []; this._text = String(v ?? ''); }
+    get nextSibling() { if (!this.parentElement) return null; const i = this.parentElement.children.indexOf(this); return i >= 0 ? (this.parentElement.children[i + 1] || null) : null; }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    appendChild(ch) { if (ch.parentElement) { const i = ch.parentElement.children.indexOf(ch); if (i >= 0) ch.parentElement.children.splice(i, 1); } ch.parentElement = this; this.children.push(ch); return ch; }
+    insertBefore(ch, ref) { if (ch.parentElement) { const i = ch.parentElement.children.indexOf(ch); if (i >= 0) ch.parentElement.children.splice(i, 1); } ch.parentElement = this; const i = ref ? this.children.indexOf(ref) : -1; if (i >= 0) this.children.splice(i, 0, ch); else this.children.push(ch); return ch; }
+    remove() { if (!this.parentElement) return; const i = this.parentElement.children.indexOf(this); if (i >= 0) this.parentElement.children.splice(i, 1); this.parentElement = null; }
+    addEventListener(ev, fn) { if (!this.listeners.has(ev)) this.listeners.set(ev, new Set()); this.listeners.get(ev).add(fn); }
+    removeEventListener(ev, fn) { this.listeners.get(ev)?.delete(fn); }
+    click() {
+      const ev = { type: 'click', target: this, isTrusted: true, preventDefault() {}, stopPropagation() {} };
+      for (const fn of (this.listeners.get('click') || [])) fn(ev);
+    }
+    contains(t) { let c = t; while (c) { if (c === this) return true; c = c.parentElement; } return false; }
+    matches(sel) {
+      return sel.split(',').map((s) => s.trim()).filter(Boolean).some((part) => {
+        const am = [...part.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)];
+        if (am.length === 0) return part.startsWith('.') ? this.className.split(/\s+/).includes(part.slice(1)) : false;
+        return am.every(([, n, val]) => this.attrs.has(n) && (val === undefined || this.attrs.get(n) === val));
+      });
+    }
+    closest(sel) { let c = this; while (c) { if (c.matches(sel)) return c; c = c.parentElement; } return null; }
+    querySelectorAll(sel) { const out = []; const walk = (n) => { for (const ch of n.children) if (ch instanceof ClickEl) { if (ch.matches(sel)) out.push(ch); walk(ch); } }; walk(this); return out; }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const htmlEl = new ClickEl('html');
+  const headEl = new ClickEl('head');
+  const bodyEl = new ClickEl('body');
+  htmlEl.appendChild(headEl);
+  htmlEl.appendChild(bodyEl);
+  const view = new ClickEl('div');
+  view.setAttribute('data-testid', 'conversation-view');
+  view.setAttribute('data-cascade-id', cid);
+  view.setAttribute('data-chat-drop-id', cid);
+  const box = new ClickEl('div');
+  box.setAttribute('data-testid', 'agent-input-box');
+  const ed = new ClickEl('div');
+  ed.setAttribute('data-lexical-editor', 'true');
+  box.appendChild(ed);
+  view.appendChild(box);
+  bodyEl.appendChild(view);
+
+  const win = {
+    location: { pathname: `/c/${cid}` },
+    localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); } },
+    setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 1, clearTimeout: () => {},
+    addEventListener: () => {}, removeEventListener: () => {},
+  };
+  const doc = {
+    hidden: false, documentElement: htmlEl, head: headEl, body: bodyEl,
+    createElement: (t) => new ClickEl(t),
+    createTextNode: (t) => ({ textContent: String(t), parentElement: null }),
+    getElementById: (id) => htmlEl.querySelectorAll('[id]').find((e) => e.id === id) || null,
+    querySelector: (s) => htmlEl.querySelector(s),
+    querySelectorAll: (s) => htmlEl.querySelectorAll(s),
+    addEventListener: () => {}, removeEventListener: () => {},
+  };
+  win.document = doc;
+  win.window = win;
+
+  // Use real current time so autoRunner's internal Date.now() aligns with lastPlannerAtMs
+  const liveNow = Date.now();
+  const liveT1 = liveNow - 1250 * 1000;
+  const liveT2 = liveNow - 60 * 1000;
+  const src = assembleHudClientSource();
+  vm.runInNewContext(src, { globalThis: win, window: win, document: doc, Date, Math, Number, String, Boolean, Array, Object, Set, Map, JSON, RegExp, Error, Promise });
+
+  const hud = win.__agCtxGuardHud;
+  const liveSnap = {
+    ...baseLightSnap,
+    lastPlannerAtMs: liveT1,
+    idleSec: 1250,
+    bgSummary: {
+      ...bgMixed,
+      items: bgMixed.items.map((x) => ({ ...x, lastPlannerAtMs: liveT1 })),
+    },
+  };
+  hud.update(liveSnap);
+
+  const kaBtn = doc.querySelector('.cg-ka-btn');
+  const banner = doc.querySelector('.cg-banner');
+  assert.ok(kaBtn);
+  assert.equal(kaBtn.hidden, false);
+  assert.equal(kaBtn.textContent, '保活 0/2');
+  assert.equal(kaBtn.getAttribute('aria-pressed'), 'false');
+  // Since idle 1250s >= actionAtSec 1200s, foreground keepalive grace banner should be active
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /自动保活/);
+
+  // Click pill -> stops keepalive immediately, clears grace banner, emits event
+  kaBtn.click();
+  assert.equal(kaBtn.hidden, false);
+  assert.equal(kaBtn.textContent, '已停保活');
+  assert.equal(kaBtn.getAttribute('data-skipped'), '1');
+  assert.equal(kaBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(banner.hidden, true);
+  let events = hud.drainEvents();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event, 'set_keepalive_skip');
+  assert.equal(events[0].conversationId, cid);
+  assert.equal(events[0].skipEpochMs, liveT1);
+
+  // Re-updating with same stale epoch keeps keepalive suppressed
+  hud.update({ ...liveSnap, keepAliveSkippedEpochMs: liveT1 });
+  assert.equal(banner.hidden, true);
+  assert.equal(kaBtn.textContent, '已停保活');
+
+  // Click pill again -> resumes keepalive immediately
+  kaBtn.click();
+  assert.equal(kaBtn.textContent, '保活 0/2');
+  assert.equal(kaBtn.getAttribute('data-skipped'), '0');
+  assert.equal(kaBtn.getAttribute('aria-pressed'), 'false');
+  events = hud.drainEvents();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].skipEpochMs, 0);
+
+  // Skip again, then simulate a new real turn advancing lastPlannerAtMs -> auto-resumes!
+  kaBtn.click();
+  hud.drainEvents();
+  assert.equal(kaBtn.textContent, '已停保活');
+  hud.update({ ...liveSnap, lastPlannerAtMs: liveT2, idleSec: 60, keepAliveSkippedEpochMs: 0 });
+  assert.equal(kaBtn.textContent, '保活 0/2');
+  assert.equal(kaBtn.getAttribute('data-skipped'), '0');
+
+  // Background menu: only <40% row gets sibling .cg-bg-skip-btn (not nested inside .cg-bg-row)
+  const bgBadge = doc.querySelector('.cg-bg-badge');
+  bgBadge.click();
+  const skipBtns = doc.querySelectorAll('.cg-bg-skip-btn');
+  assert.equal(skipBtns.length, 1);
+  assert.equal(skipBtns[0].closest('.cg-bg-row'), null);
+  skipBtns[0].click();
+  events = hud.drainEvents();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event, 'set_keepalive_skip');
+  assert.equal(events[0].conversationId, cidLightBg);
+  assert.equal(events[0].skipEpochMs, liveT1);
+  // Light row optimistically disappears while heavy row remains
+  assert.equal(doc.querySelectorAll('.cg-bg-skip-btn').length, 0);
+  assert.equal(doc.querySelectorAll('.cg-bg-row').length, 1);
+
+  hud.destroy();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });

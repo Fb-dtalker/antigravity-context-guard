@@ -90,8 +90,7 @@ function buildCalTagTipSpec(snap) {
   };
 }
 
-function buildBgBadgeTipSpec(snap) {
-  const bg = snap?.bgSummary;
+function buildBgBadgeTipSpec(bg) {
   if (!bg?.monitoredCount) return null;
   const rows = (bg.items || []).slice(0, 5).map((it) => {
     const tag = it.needsCompact
@@ -108,6 +107,12 @@ function buildBgBadgeTipSpec(snap) {
     rows,
     foot: '全局空闲 ≥60s 自动后台 1 秒闪切压缩；点击可展开列表直达。',
   };
+}
+
+function formatCompactSkipReason(reason) {
+  if (reason === 'draft-not-empty') return '输入框有草稿，请先清空';
+  if (reason === 'streaming') return '正在生成中，请稍候';
+  return '未找到输入框';
 }
 
 function formatBgBadgeText(bg) {
@@ -151,6 +156,30 @@ function buildAutoBtnTipSpec(snap, autoOn) {
       { k: `<${modPct}% 轻上下文`, v: `临近失效自动保活最多 ${Number(snap?.maxKeepWarmPings) || 2} 次`, tone: 'ok' },
     ],
     foot: '点击切换当前会话的自动守护开关。',
+  };
+}
+
+function buildKeepAliveBtnTipSpec(vm) {
+  if (!vm?.showKeepAliveToggle) return null;
+  if (vm.keepAliveSkipped) {
+    return {
+      title: '本轮已停止自动保活', pill: '不再续费', pillTone: 'warn',
+      rows: [
+        { k: '生效范围', v: '当前空闲周期（前后台同步停用）', tone: 'warn' },
+        { k: '自动恢复', v: '此会话发送新消息后自动恢复' },
+        { k: '自动压缩', v: `不受影响（≥${vm.modPct || 40}% 照常自动 /compact）`, tone: 'ok' },
+      ],
+      foot: '点击此胶囊可立即恢复本轮保活。',
+    };
+  }
+  return {
+    title: `轻上下文自动保活 (<${vm.modPct || 40}%)`, pill: `${vm.curPings}/${vm.maxPings} 次`, pillTone: 'ok',
+    rows: [
+      { k: '当前计划', v: vm.nextActionText || '临近失效自动保活', tone: vm.nextActionTone || 'ok' },
+      { k: '点击效果', v: '本轮空闲不再续费（任务已做完时适用）' },
+      { k: '自动恢复', v: '发新消息自动恢复，不影响 ≥40% 自动压缩' },
+    ],
+    foot: '点击停止本轮保活（前后台立即同步）。',
   };
 }
 
@@ -255,11 +284,11 @@ function renderCmpMenu(el, snap, { onSelect, onClose }) {
   );
 }
 
-function renderBgMenu(el, bg, { onJump }) {
+function renderBgMenu(el, bg, { onJump, onSkipKeepAlive }) {
   const items = bg?.items || [];
   mountChildren(
     el,
-    h('div', { class: 'cg-bg-menu-hdr' }, '后台守护会话（空闲时将自动压缩，点击可直达）'),
+    h('div', { class: 'cg-bg-menu-hdr' }, '后台守护会话（点击直达；<40% 可一键停本轮保活）'),
     items.map((it) => {
       let statusTxt = '';
       if (it.needsCompact) {
@@ -269,12 +298,20 @@ function renderBgMenu(el, bg, { onJump }) {
       } else {
         statusTxt = it.tier === 'heavy' ? '≥70%·5m压' : (it.tier === 'moderate' ? '≥40%·10m压' : `保活 ${it.pings}/${it.maxPings}`);
       }
-      return h('button', {
-        type: 'button', class: 'cg-bg-row',
-        onClick: (e) => { e.preventDefault(); e.stopPropagation(); onJump(it); },
-      },
-        h('span', { class: 'cg-bg-row-title' }, it.title || it.conversationId.slice(0, 8)),
-        h('span', { class: 'cg-bg-row-meta', 'data-warn': it.needsCompact ? '1' : '' }, `${it.contextPct}% · 倒计时 ${formatMMSS(it.remainingSec)} · ${statusTxt}`),
+      const label = it.title || it.conversationId.slice(0, 8);
+      const canSkip = !it.needsCompact && it.tier === 'light' && (Number(it.pings) || 0) < (Number(it.maxPings) || 2) && typeof onSkipKeepAlive === 'function';
+      return h('div', { class: 'cg-bg-item' },
+        h('button', {
+          type: 'button', class: 'cg-bg-row',
+          onClick: (e) => { e.preventDefault(); e.stopPropagation(); onJump(it); },
+        },
+          h('span', { class: 'cg-bg-row-title' }, label),
+          h('span', { class: 'cg-bg-row-meta', 'data-warn': it.needsCompact ? '1' : '' }, `${it.contextPct}% · 倒计时 ${formatMMSS(it.remainingSec)} · ${statusTxt}`),
+        ),
+        canSkip && h('button', {
+          type: 'button', class: 'cg-btn cg-bg-skip-btn', 'aria-label': `停保活 ${label}`,
+          onClick: (e) => { e.preventDefault(); e.stopPropagation(); onSkipKeepAlive(it); },
+        }, '停保活'),
       );
     }),
   );

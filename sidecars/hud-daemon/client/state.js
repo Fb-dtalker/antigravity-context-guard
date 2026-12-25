@@ -20,7 +20,7 @@ export function formatK(n) {
 export function buildTelemetryEvent(event, extra = {}, { liveCid = '', snap = null } = {}) {
   const cap = Number(snap?.contextCapTokens) || 0;
   const fallbackPct = cap > 0 ? Math.round(((snap?.totalContextTokens || 0) / cap) * 100) : 0;
-  return {
+  const row = {
     ts: new Date().toISOString(),
     event,
     conversationId: extra.conversationId ?? (liveCid || snap?.conversationId || ''),
@@ -34,6 +34,58 @@ export function buildTelemetryEvent(event, extra = {}, { liveCid = '', snap = nu
     presetId: extra.presetId ?? '',
     focused: Boolean(extra.focused),
     epochKey: extra.epochKey ?? '',
+  };
+  if (extra.skipEpochMs !== undefined) row.skipEpochMs = Math.max(0, Math.floor(Number(extra.skipEpochMs) || 0));
+  return row;
+}
+
+export function resolveEffectiveKeepAliveSkipped(snap, override = null, nowMs = Date.now()) {
+  const lastMs = Number(snap?.lastPlannerAtMs) || 0;
+  if (!snap?.hasData || lastMs <= 0) return false;
+  if (override && override.conversationId === snap.conversationId && nowMs < (Number(override.expiresAt) || 0)) {
+    const ovMs = Number(override.skipEpochMs) || 0;
+    return ovMs > 0 && lastMs <= ovMs;
+  }
+  const snapSkipMs = Number(snap?.keepAliveSkippedEpochMs) || 0;
+  return snapSkipMs > 0 && lastMs <= snapSkipMs;
+}
+
+export function reconcileKeepAliveOverrides(overrides, snap, nowMs = Date.now()) {
+  if (!overrides || overrides.size === 0) return;
+  for (const [cid, ov] of overrides) {
+    if (!ov || nowMs >= (Number(ov.expiresAt) || 0)) {
+      overrides.delete(cid);
+      continue;
+    }
+    if (snap?.hasData && snap.conversationId === cid) {
+      const snapSkip = Number(snap.keepAliveSkippedEpochMs) || 0;
+      const lastMs = Number(snap.lastPlannerAtMs) || 0;
+      const ovSkip = Number(ov.skipEpochMs) || 0;
+      if (snapSkip === ovSkip || (ovSkip > 0 && lastMs > ovSkip)) {
+        overrides.delete(cid);
+      }
+    }
+  }
+}
+
+export function filterBgSummaryWithOverrides(bg, overrides, nowMs = Date.now()) {
+  if (!bg?.items?.length || !overrides || overrides.size === 0) return bg;
+  const kept = bg.items.filter((it) => {
+    const ov = overrides.get(it.conversationId);
+    if (!ov || nowMs >= (Number(ov.expiresAt) || 0)) return true;
+    const skipMs = Number(ov.skipEpochMs) || 0;
+    const lastMs = Number(it.lastPlannerAtMs) || 0;
+    if (it.tier === 'light' && !it.needsCompact && skipMs > 0 && (!lastMs || lastMs <= skipMs)) return false;
+    return true;
+  });
+  if (kept.length === bg.items.length) return bg;
+  const removed = bg.items.length - kept.length;
+  return {
+    ...bg,
+    monitoredCount: Math.max(0, (Number(bg.monitoredCount) || 0) - removed),
+    needsCompactCount: kept.filter((x) => x.needsCompact).length,
+    keptAliveCount: kept.filter((x) => (x.pings || 0) > 0 || x.needsDetourKeepAlive).length,
+    items: kept,
   };
 }
 
@@ -60,7 +112,7 @@ export function resolveEffectiveSnapshot(snap, liveCid) {
 
 export function computeHudViewModel(
   snap,
-  { nowMs = Date.now(), lastSnapshotReceivedAt = 0, streaming = false, autoOn = true, version = '' } = {},
+  { nowMs = Date.now(), lastSnapshotReceivedAt = 0, streaming = false, autoOn = true, version = '', keepAliveSkipped = null } = {},
 ) {
   if (!snap || !snap.hasData) {
     const syncing = Boolean(snap?.isSyncing);
@@ -77,6 +129,9 @@ export function computeHudViewModel(
       suggestCompact: false,
       isExpired: false,
       tier: 'light',
+      keepAliveSkipped: false,
+      showKeepAliveToggle: false,
+      keepAliveLabel: '',
       cacheStatusText: firstTurnStreaming
         ? '生成中（本轮结束后开始倒计时）'
         : (syncing ? '正在读取当前会话上下文' : '等待首次对话'),
@@ -122,6 +177,12 @@ export function computeHudViewModel(
   const isExpired = !streaming && idleSec >= expirySec;
   const tier = ratio >= heavyRatio ? 'heavy' : (ratio >= modRatio ? 'moderate' : 'light');
   const compactTriggerSec = tier === 'heavy' ? compactHeavySec : compactModSec;
+  const kaSkipped = keepAliveSkipped === null ? resolveEffectiveKeepAliveSkipped(snap, null, nowMs) : Boolean(keepAliveSkipped);
+  const showKeepAliveToggle = Boolean(
+    tier === 'light' && !isExpired && !snap.isPostCompactEstimate && !streaming &&
+    autoOn && total >= minKeepWarm && (curPings < maxPings || kaSkipped),
+  );
+  const keepAliveLabel = kaSkipped ? '已停保活' : `保活 ${curPings}/${maxPings}`;
 
   let state = 'ok';
   let ttlText = `⚡ 失效倒计时 ${formatMMSS(remainingSec)}`;
@@ -169,6 +230,9 @@ export function computeHudViewModel(
     nextActionTone = leftCmp > 0 ? 'warn' : 'danger';
   } else if (total < minKeepWarm) {
     nextActionText = `上下文 < ${formatK(minKeepWarm)}，无需保活`;
+  } else if (kaSkipped) {
+    nextActionText = '本轮已停保活（发新消息自动恢复）';
+    nextActionTone = 'warn';
   } else if (curPings >= maxPings) {
     nextActionText = `已达保活上限 ${curPings}/${maxPings}，不再自动触发`;
   } else {
@@ -182,7 +246,7 @@ export function computeHudViewModel(
   const hitPct = snap.rollingCacheHitRate !== null && snap.rollingCacheHitRate !== undefined
     ? `命中 ${Math.round(snap.rollingCacheHitRate * 100)}%`
     : '';
-  let regimeTag = `保活 ${curPings}/${maxPings}`;
+  let regimeTag = showKeepAliveToggle ? '' : (kaSkipped ? '已停保活' : `保活 ${curPings}/${maxPings}`);
   if (snap.isPostCompactEstimate) {
     regimeTag = '已压缩';
   } else if (isExpired) {
@@ -215,6 +279,9 @@ export function computeHudViewModel(
     fillTier: ratio >= heavyRatio ? 'danger' : (ratio >= modRatio ? 'warn' : ''),
     ttlText,
     infoText: [hitPct, regimeTag].filter(Boolean).join(' · '),
+    keepAliveSkipped: kaSkipped,
+    showKeepAliveToggle,
+    keepAliveLabel,
     suggestCompact: isExpired && tier !== 'light' && !snap.isPostCompactEstimate,
     cacheStatusText, cacheStatusTone,
     nextActionText, nextActionTone,

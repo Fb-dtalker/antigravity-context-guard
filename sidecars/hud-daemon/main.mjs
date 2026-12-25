@@ -22,6 +22,9 @@ import {
   getTranscriptPath,
   loadAutoPrefs,
   saveAutoPref,
+  isKeepAliveSkippedForEpoch,
+  loadKeepAliveSkips,
+  saveKeepAliveSkip,
   evaluateBackgroundConversation,
   selectDetourCompactTarget,
   buildBgSummary,
@@ -30,7 +33,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HUD_VERSION = '2.3.2';
+const HUD_VERSION = '2.4.0';
 const HUD_CLIENT_PARTS = ['dom.js', 'state.js', 'composer.js', 'popover.js', 'panels.js', 'auto.js', 'index.js'];
 
 /**
@@ -78,6 +81,7 @@ const ALLOWED_HUD_EVENTS = new Set([
   'detour_failed',
   'detour_skipped',
   'reset_ttl_profile',
+  'set_keepalive_skip',
 ]);
 
 function logLine(msg) {
@@ -283,7 +287,7 @@ export function selectDetourAssignmentForPages(
 export function buildConversationSnapshot(
   conversationId,
   config,
-  { nowMs = Date.now(), bgSummary = null, detourCompactTarget = null, statsSummary = null, dataDir = getPluginDataDir() } = {},
+  { nowMs = Date.now(), bgSummary = null, detourCompactTarget = null, statsSummary = null, keepAliveSkips = null, dataDir = getPluginDataDir() } = {},
 ) {
   const idleCfg = config?.idleAutoCompact || {};
   const detourMeta = {
@@ -329,6 +333,9 @@ export function buildConversationSnapshot(
   const cap = Number(profile.contextCapTokens) || Number(effectiveConfig.hud?.defaultContextCapTokens) || 512_000;
   const actionAtSec = Number(profile.actionAtSec || profile.warnAtSec) || 1200;
   const effIdleCfg = effectiveConfig.idleAutoCompact || {};
+  const skips = keepAliveSkips || loadKeepAliveSkips(dataDir);
+  const rawSkipMs = Number(skips?.[conversationId]) || 0;
+  const keepAliveSkippedEpochMs = isKeepAliveSkippedForEpoch(rawSkipMs, stats.lastPlannerAtMs) ? rawSkipMs : 0;
 
   return {
     hasData: true,
@@ -358,6 +365,7 @@ export function buildConversationSnapshot(
     idleSec: stats.idleSec,
     rollingCacheHitRate: stats.rollingCacheHitRate,
     consecutiveKeepAlivePings: stats.consecutiveKeepAlivePings,
+    keepAliveSkippedEpochMs,
     idleAutoCompactEnabled: effIdleCfg.enabled !== false,
     autoCompactContextRatio: Number(effIdleCfg.moderateRatio ?? effectiveConfig.hud?.autoCompactContextRatio) || 0.40,
     heavyCompactContextRatio: Number(effIdleCfg.heavyRatio) || 0.70,
@@ -479,6 +487,22 @@ async function runDaemon() {
         }
         continue;
       }
+      if (name === 'set_keepalive_skip') {
+        const targetCid = String(ev.conversationId || '').trim();
+        const skipEpochMs = Math.max(0, Math.floor(Number(ev.skipEpochMs) || 0));
+        if (targetCid && UUID_RE.test(targetCid)) {
+          saveKeepAliveSkip(dataDir, targetCid, skipEpochMs);
+          logLine(`HUD set_keepalive_skip cid=${targetCid.slice(0, 8)} skipEpochMs=${skipEpochMs}`);
+          if (skipEpochMs > 0) {
+            latestEvaluatedBgItems = latestEvaluatedBgItems.filter(
+              (x) => !(x.conversationId === targetCid && x.tier === 'light' && (!x.lastPlannerAtMs || x.lastPlannerAtMs <= skipEpochMs)),
+            );
+          } else {
+            lastBgScanAt = 0;
+          }
+        }
+        continue;
+      }
       const cid = String(ev.conversationId || '');
       const row = {
         ts: ev.ts || new Date(nowMs).toISOString(),
@@ -530,6 +554,7 @@ async function runDaemon() {
       const nowMs = Date.now();
       const maxAgeMs = Math.max(10, Number(cfg.backgroundKeeper?.maxRecentMinutes) || 90) * 60 * 1000;
       const autoPrefs = loadAutoPrefs(dataDir);
+      const keepAliveSkips = loadKeepAliveSkips(dataDir);
 
       let candidates = [];
       const svc = await listConversationsViaService({ pageSize: 40 });
@@ -579,6 +604,7 @@ async function runDaemon() {
           fgVisibleIds,
           fgHiddenIds,
           autoPrefs,
+          keepAliveSkips,
           unsupportedAgentApiModels,
         });
         if (item) evaluated.push(item);
@@ -827,7 +853,7 @@ async function runDaemon() {
       // Decouple slow background agentapi keepalives from foreground HUD snapshot pushing
       runBackgroundKeeper(cfg, new Set(fgVisibleIds), new Set(fgHiddenIds), new Set(allVisibleSidebarIds), { allowActions: true })
         .catch((err) => logLine(`bg-keeper async error: ${err?.message || err}`));
-    } else if (latestEvaluatedBgItems.length > 0) {
+    } else {
       latestBgSummary = buildBgSummary(latestEvaluatedBgItems, {
         allVisibleSidebarIds,
         cooldownUntilByConv: detourCooldownUntil,
@@ -836,6 +862,7 @@ async function runDaemon() {
     }
 
     const freshCfg = loadConfig(dataDir);
+    const keepAliveSkips = loadKeepAliveSkips(dataDir);
     const statsSummary = getCachedStatsSummary(once);
     const nowMs = Date.now();
     let synced = 0;
@@ -856,6 +883,7 @@ async function runDaemon() {
           bgSummary: latestBgSummary,
           detourCompactTarget: detourForPage,
           statsSummary,
+          keepAliveSkips,
           dataDir,
         });
         await client.send('Runtime.evaluate', {

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-**v2.3.2** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
+**v2.4.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
 
 > **Unattended context-cache & token-budget guard plugin for Google Antigravity.**  
 > Stop babysitting context meters or switching tabs to manually run `/compact`. Whenever you step away, **heavy sessions compact automatically while the prompt cache is still hot, light sessions stay warm silently, and background sessions are guarded automatically too.**
@@ -91,7 +91,7 @@ Context Guard never proxies your LLM API requests or transmits anything off your
 
 ![Background Multi-Session Guard List and Focused Compact Menu](docs/assets/hud-menus.png)
 
-- **Left — Background Guard List**: Tracks fill ratio and countdown across all active tabs, dispatching 1-second sidebar detours only to windows where the target conversation is visible; click any row to jump straight there.
+- **Left — Background Guard List**: Tracks fill ratio and countdown across all active tabs, dispatching 1-second sidebar detours only to windows where the target conversation is visible; click any row to jump straight there, or click the inline stop-keepalive button on `<40%` rows (synchronized with the clickable `<40%` keep-alive pill in the foreground HUD — skips remaining pings for the current idle cycle and auto-resumes on the next new message without affecting `≥40%` auto-compact).
 - **Right — Focused `/compact` Menu**: Left-click `/compact` for instant bare compaction (stops immediately); right-click or click `▾` to pick task-focused, architecture-focused, or custom retention templates.
 
 ### CLI 7-Day / All-Time Savings Report

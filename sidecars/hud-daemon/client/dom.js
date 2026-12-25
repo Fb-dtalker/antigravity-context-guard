@@ -17,6 +17,11 @@ const DISMISSED_TOAST_KEY = 'agCtxGuard.dismissedNotices.v1';
 const safe = (fn) => { try { return fn(); } catch { return undefined; } };
 const normalizeUuid = (v) => { const s = String(v || '').trim(); return EXACT_UUID_RE.test(s) ? s : ''; };
 const storageKey = (cid) => `agCtxGuard.auto.v2.${cid || 'global'}`;
+const readAutoPref = (cid, defaultOn = true) => {
+  const stored = cid ? safe(() => win.localStorage?.getItem(storageKey(cid))) : null;
+  return stored === '1' ? true : (stored === '0' ? false : defaultOn !== false);
+};
+const writeAutoPref = (cid, enabled) => { safe(() => win.localStorage?.setItem(storageKey(cid), enabled ? '1' : '0')); };
 const loadDismissedNoticeKeys = () => {
   try {
     const arr = JSON.parse(win.localStorage?.getItem(DISMISSED_TOAST_KEY) || '[]');

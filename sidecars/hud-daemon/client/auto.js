@@ -53,7 +53,7 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, onDetourBu
       if (!vm.isExpired && !completedEpochs.has(fgKey) && nowMs >= (localRetryAfterMs.get(fgKey) || 0)) {
         if (vm.idleCompactEnabled && vm.tier !== 'light' && vm.idleSec >= vm.compactTriggerSec) {
           desiredType = 'fg-compact'; desiredKey = fgKey;
-        } else if (vm.tier === 'light' && vm.total >= vm.minKeepWarm && vm.idleSec >= vm.actionAtSec && vm.curPings < vm.maxPings) {
+        } else if (vm.tier === 'light' && !vm.keepAliveSkipped && vm.total >= vm.minKeepWarm && vm.idleSec >= vm.actionAtSec && vm.curPings < vm.maxPings) {
           desiredType = 'fg-keepalive'; desiredKey = fgKey;
         }
       }
