@@ -1,0 +1,6 @@
+{
+  "name": "context-guard",
+  "displayName": "Context Guard · 缓存与预算守卫",
+  "version": "2.1.1",
+  "description": "Antigravity 无人值守上下文缓存与预算守卫：三档空闲自动压缩（≥70% 5m / 40~70% 10m 裸 /compact 含多窗侧边栏校验与冷却的后台 1 秒闪切）、<40% 前后台静默保活×2、聚焦 /compact 快捷菜单、前端动作遥测与省钱战报、提前冷失自适应校准可视化、75% 高水位预警与探索卸载约定。"
+}

@@ -1,0 +1,8 @@
+{
+  "display_name": "Context Guard TTL HUD Daemon",
+  "description": "在 Antigravity 对话框旁挂载缓存失效倒计时与 40% 警戒线胶囊，并在空闲临近失效时执行带 10 秒可取消提示的趁热自动 /compact。",
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "has_web_ui": false
+}

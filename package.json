@@ -1,0 +1,14 @@
+{
+  "name": "gemini-context-guard",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Antigravity Unattended 3-Tier Auto-Compaction, Multi-Session Background Keeper, Adaptive TTL & Token Budget Guard",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "hud:check": "node sidecars/hud-daemon/main.mjs --once"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
