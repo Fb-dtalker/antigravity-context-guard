@@ -1,6 +1,6 @@
 {
   "name": "gemini-context-guard",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "private": true,
   "type": "module",
   "description": "Antigravity Unattended 3-Tier Auto-Compaction, Multi-Session Background Keeper, Adaptive TTL & Token Budget Guard",

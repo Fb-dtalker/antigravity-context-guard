@@ -625,12 +625,18 @@ test('command-guard, CLI hook scripts, agentapi subcommand fix, config v4->v5 mi
   );
   assert.equal(reportOut.actions.autoCompactTotal, 2);
 
-  // HUD v2.1.2 script compiles cleanly, ignores untrusted synthetic clicks during detour, uses bounded retry, and has zero native .title assignments
+  // HUD v2.1.3 script compiles cleanly, uses clear plain-Chinese status labels, ignores untrusted synthetic clicks during detour, uses bounded retry, and has zero native .title assignments
   const src = fs.readFileSync(path.join(ROOT, 'sidecars', 'hud-daemon', 'hud-client.js'), 'utf8');
   assert.doesNotThrow(() => new vm.Script(src, { filename: 'hud-client.js' }));
   assert.match(src, /executeDetourCompact/);
   assert.match(src, /isTrustedUserEvent/);
   assert.match(src, /localRetryAfterMs/);
+  assert.match(src, /失效倒计时/);
+  assert.match(src, /即将失效/);
+  assert.match(src, /已失效/);
+  assert.match(src, /缓存状态/);
+  assert.doesNotMatch(src, /已冷/);
+  assert.doesNotMatch(src, /早冷失/);
   assert.match(src, /drainEvents/);
   assert.match(src, /getVisibleSidebarConversationIds/);
   assert.match(src, /renderCmpMenu/);

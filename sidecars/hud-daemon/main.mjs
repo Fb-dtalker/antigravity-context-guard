@@ -29,7 +29,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HUD_VERSION = '2.1.2';
+const HUD_VERSION = '2.1.3';
 const HUD_CLIENT_SOURCE = fs.readFileSync(path.join(__dirname, 'hud-client.js'), 'utf8');
 const UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const ALLOWED_HUD_EVENTS = new Set([

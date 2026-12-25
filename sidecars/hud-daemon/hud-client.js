@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const HUD_VERSION = '2.1.2';
+  const HUD_VERSION = '2.1.3';
   const G = root || (typeof globalThis !== 'undefined' ? globalThis : window);
   if (!G || !G.document) return;
   const doc = G.document;
@@ -1002,33 +1002,63 @@
     const ratio = cap > 0 ? total / cap : 0;
     const modPct = Math.round((Number(snap.autoCompactContextRatio) || 0.40) * 100);
     const heavyPct = Math.round((Number(snap.heavyCompactContextRatio) || 0.70) * 100);
-    const expiryMin = Math.round((Number(profile.expirySec) || 1560) / 60);
-    const actionMin = Math.round((Number(profile.actionAtSec) || 1200) / 60);
+    const expirySec = Number(profile.expirySec) || 1560;
+    const warnAtSec = Number(profile.warnAtSec) || Math.round(expirySec * 0.65);
+    const actionAtSec = Number(profile.actionAtSec) || Math.round(expirySec * 0.78);
+    const expiryMin = Math.round(expirySec / 60);
+    const actionMin = Math.round(actionAtSec / 60);
     const modMin = Math.round((Number(profile.compactIdleModerateSec) || 600) / 60);
     const heavyMin = Math.round((Number(profile.compactIdleHeavySec) || 300) / 60);
     const cal = profile.calibration || null;
     const stSum = snap.statsSummary || null;
 
+    const nowMs = Date.now();
+    const streaming = isSessionStreaming();
+    const driftSec = lastSnapshotReceivedAt > 0 ? Math.max(0, (nowMs - lastSnapshotReceivedAt) / 1000) : 0;
+    const idleSec = snap.lastPlannerAtMs ? Math.max(0, (nowMs - snap.lastPlannerAtMs) / 1000) : (Number(snap.idleSec || 0) + driftSec);
+    const remainingSec = Math.max(0, expirySec - idleSec);
+
+    let cacheStatusText = `失效倒计时中（剩余 ${formatMMSS(remainingSec)}）`;
+    let cacheStatusTone = 'ok';
+    if (streaming) {
+      cacheStatusText = '生成中（本轮结束后重新倒计时）';
+      cacheStatusTone = '';
+    } else if (idleSec >= expirySec) {
+      cacheStatusText = `已失效（空闲 ${formatMMSS(idleSec)}，超出 ${expiryMin}m）`;
+      cacheStatusTone = 'cold';
+    } else if (idleSec >= actionAtSec || remainingSec <= Math.max(45, expirySec * 0.15)) {
+      cacheStatusText = `即将失效（剩余 ${formatMMSS(remainingSec)}）`;
+      cacheStatusTone = 'danger';
+    } else if (idleSec >= warnAtSec) {
+      cacheStatusText = `即将失效（剩余 ${formatMMSS(remainingSec)}）`;
+      cacheStatusTone = 'warn';
+    }
+
     const rows = [
+      {
+        k: '缓存状态',
+        v: cacheStatusText,
+        tone: cacheStatusTone,
+      },
       {
         k: '当前上下文',
         v: `${snap.isPostCompactEstimate ? '约 ' : ''}${formatK(total)} / ${formatK(cap)} (${(ratio * 100).toFixed(1)}%)`,
         tone: ratio >= 0.70 ? 'danger' : (ratio >= 0.40 ? 'warn' : 'ok'),
       },
       {
-        k: 'TTL 失效线',
+        k: '失效时间线',
         v: cal?.isCalibrated
-          ? `${expiryMin}m（默认 ${Math.round((cal.defaultExpirySec || expiryMin * 60) / 60)}m · 早失 ${cal.earlyEvictionCount || 0} 次）`
+          ? `${expiryMin}m（默认 ${Math.round((cal.defaultExpirySec || expiryMin * 60) / 60)}m · 提前失效 ${cal.earlyEvictionCount || 0} 次）`
           : `${expiryMin}m（默认档）`,
         tone: cal?.isCalibrated ? 'warn' : '',
       },
       {
-        k: '自动压策略',
-        v: `≥${heavyPct}%·${heavyMin}m ｜ ${modPct}~${heavyPct}%·${modMin}m`,
+        k: '自动压缩',
+        v: `≥${heavyPct}% 闲 ${heavyMin}m ｜ ${modPct}~${heavyPct}% 闲 ${modMin}m`,
       },
       {
-        k: '<40% 保活',
-        v: `临近 ${actionMin}m 保活 ${snap.consecutiveKeepAlivePings || 0}/${snap.maxKeepWarmPings || 2}`,
+        k: `<${modPct}% 保活`,
+        v: `临近 ${actionMin}m 保活（已用 ${snap.consecutiveKeepAlivePings || 0}/${snap.maxKeepWarmPings || 2}）`,
       },
     ];
     if (stSum) {
@@ -1037,18 +1067,22 @@
         : '';
       rows.push({
         k: `近 ${stSum.windowDays || 7} 天战绩`,
-        v: [`压 ${stSum.autoCompactTotal + (stSum.manualAndFocusCompactTotal || 0)}`, `保活 ${stSum.keepAliveTotal || 0}`, hitTxt].filter(Boolean).join(' · '),
+        v: [`压缩 ${stSum.autoCompactTotal + (stSum.manualAndFocusCompactTotal || 0)}`, `保活 ${stSum.keepAliveTotal || 0}`, hitTxt].filter(Boolean).join(' · '),
         tone: 'ok',
       });
+    }
+    let footText = `Context Guard v${HUD_VERSION} · 按 Esc 可随时收起浮卡`;
+    if (snap.isPostCompactEstimate) {
+      footText = '刚完成 /compact，精确上下文体积将在下轮刷新。';
+    } else if (!streaming && idleSec >= expirySec) {
+      footText = '缓存已失效，下次发消息将重新加载上下文；如切换话题建议新开对话。';
     }
     return {
       title: `${profile.label || snap.model || 'Context Guard'}`,
       pill: cal?.isCalibrated ? '实测校准' : '默认档',
       pillTone: cal?.isCalibrated ? 'warn' : 'ok',
       rows,
-      foot: snap.isPostCompactEstimate
-        ? '刚完成 /compact，精确上下文体积将在下轮刷新。'
-        : `Context Guard v${HUD_VERSION} · 按 Esc 可随时收起浮卡`,
+      foot: footText,
     };
   }
 
@@ -1062,17 +1096,17 @@
     const rows = [
       { k: '当前模型', v: profile.label || snap?.model || 'Unknown' },
       { k: '失效线变化', v: `${defMin}m → ${curMin}m`, tone: 'warn' },
-      { k: '早冷失样本', v: `${cal.earlyEvictionCount || 0} 次`, tone: 'warn' },
+      { k: '提前失效样本', v: `${cal.earlyEvictionCount || 0} 次`, tone: 'warn' },
     ];
     if (cal.longestWarmHitSec > 0) {
-      rows.push({ k: '实测最长热命中', v: formatMMSS(cal.longestWarmHitSec), tone: 'ok' });
+      rows.push({ k: '实测最长命中', v: formatMMSS(cal.longestWarmHitSec), tone: 'ok' });
     }
     return {
-      title: 'TTL 早冷失实测校准',
+      title: '失效时间实测校准',
       pill: '自适应',
       pillTone: 'warn',
       rows,
-      foot: '倒计时归零前发生冷失时自动收紧；连续 3 次在上限附近热命中将自动缓步回弹。',
+      foot: '倒计时归零前发生缓存失效时自动缩短；连续 3 次在上限附近命中将自动缓步放宽。',
     };
   }
 
@@ -1081,20 +1115,20 @@
     if (!bg || !bg.monitoredCount) return null;
     const rows = (bg.items || []).slice(0, 5).map((item) => {
       const tag = item.needsCompact
-        ? (item.detourState === 'not-in-sidebar' ? '跨窗待压' : (item.detourState === 'cooldown' ? '冷却中' : '排队自动压'))
+        ? (item.detourState === 'not-in-sidebar' ? '跨窗待压' : (item.detourState === 'cooldown' ? '冷却中' : '排队自动压缩'))
         : `保活 ${item.pings}/${item.maxPings}`;
       return {
         k: item.title.slice(0, 18),
-        v: `${item.contextPct}% · 余 ${formatMMSS(item.remainingSec)} · ${tag}`,
+        v: `${item.contextPct}% · 倒计时 ${formatMMSS(item.remainingSec)} · ${tag}`,
         tone: item.needsCompact ? 'warn' : 'ok',
       };
     });
     return {
       title: '多会话后台守护',
-      pill: bg.needsCompactCount > 0 ? `${bg.needsCompactCount} 待压` : `${bg.monitoredCount} 守护中`,
+      pill: bg.needsCompactCount > 0 ? `${bg.needsCompactCount} 待压缩` : `${bg.monitoredCount} 守护中`,
       pillTone: bg.needsCompactCount > 0 ? 'warn' : 'ok',
       rows,
-      foot: '全局空闲 ≥60s 自动后台 1 秒闪切压轻；点击可展开列表直达。',
+      foot: '全局空闲 ≥60s 自动后台 1 秒闪切压缩；点击可展开列表直达。',
     };
   }
 
@@ -1102,12 +1136,12 @@
     const notice = latestSnap?.earlyEvictionNotice;
     if (!notice) return null;
     return {
-      title: '提前冷失自适应校准',
+      title: '缓存提前失效自动校准',
       pill: '非阻断',
       pillTone: 'warn',
       rows: [
         { k: '触发模型', v: notice.model || notice.profileLabel || '' },
-        { k: '冷失间隔', v: `${formatMMSS(notice.gapSec)}（命中 ${Math.round((notice.cacheHitRate || 0) * 100)}%）`, tone: 'warn' },
+        { k: '失效间隔', v: `${formatMMSS(notice.gapSec)}（命中 ${Math.round((notice.cacheHitRate || 0) * 100)}%）`, tone: 'warn' },
         { k: '失效线调整', v: `${formatMMSS(notice.oldExpirySec)} → ${formatMMSS(notice.newExpirySec)}` },
         { k: '保活触发线', v: `${formatMMSS(notice.oldActionAtSec)} → ${formatMMSS(notice.newActionAtSec)}` },
       ],
@@ -1549,14 +1583,20 @@
     });
     bindGlassTip(autoBtn, () => {
       const on = isAutoEnabled(latestSnap);
+      const prof = latestSnap?.profile || {};
+      const heavyMin = Math.round((Number(prof.compactIdleHeavySec) || 300) / 60);
+      const modMin = Math.round((Number(prof.compactIdleModerateSec) || 600) / 60);
+      const modPct = Math.round((Number(latestSnap?.autoCompactContextRatio) || 0.40) * 100);
+      const heavyPct = Math.round((Number(latestSnap?.heavyCompactContextRatio) || 0.70) * 100);
+      const maxP = Number(latestSnap?.maxKeepWarmPings) || 2;
       return {
         title: '无人值守三档自动守护',
         pill: on ? '已开启' : '已暂停',
         pillTone: on ? 'ok' : 'warn',
         rows: [
-          { k: '≥70% 重上下文', v: '空闲 5m 自动裸 /compact', tone: 'danger' },
-          { k: '40~70% 中上下文', v: '空闲 10m 自动裸 /compact', tone: 'warn' },
-          { k: '<40% 轻上下文', v: '临近失效静默保活最多 2 次', tone: 'ok' },
+          { k: `≥${heavyPct}% 重上下文`, v: `空闲 ${heavyMin}m 自动裸 /compact`, tone: 'danger' },
+          { k: `${modPct}~${heavyPct}% 中上下文`, v: `空闲 ${modMin}m 自动裸 /compact`, tone: 'warn' },
+          { k: `<${modPct}% 轻上下文`, v: `临近失效自动保活最多 ${maxP} 次`, tone: 'ok' },
         ],
         foot: '点击切换当前会话的自动守护开关。',
       };
@@ -1616,7 +1656,7 @@
           ? '≥70%·5m压'
           : (item.tier === 'moderate' ? '≥40%·10m压' : `保活 ${item.pings}/${item.maxPings}`);
       }
-      mSpan.textContent = `${item.contextPct}% · 余${formatMMSS(item.remainingSec)} · ${statusTxt}`;
+      mSpan.textContent = `${item.contextPct}% · 倒计时 ${formatMMSS(item.remainingSec)} · ${statusTxt}`;
       btn.append(tSpan, mSpan);
       btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -1641,13 +1681,13 @@
     bgBadgeEl.hidden = false;
     if (bg.needsCompactCount > 0) {
       bgBadgeEl.setAttribute('data-alert', 'warn');
-      bgBadgeEl.textContent = `后台 ${bg.needsCompactCount} 待自动压`;
+      bgBadgeEl.textContent = `后台 ${bg.needsCompactCount} 待压缩`;
     } else if (bg.keptAliveCount > 0) {
       bgBadgeEl.setAttribute('data-alert', 'ok');
-      bgBadgeEl.textContent = `后台 ${bg.monitoredCount} 保活`;
+      bgBadgeEl.textContent = `后台 ${bg.monitoredCount} 保活中`;
     } else {
       bgBadgeEl.setAttribute('data-alert', 'ok');
-      bgBadgeEl.textContent = `后台 ${bg.monitoredCount} 守护`;
+      bgBadgeEl.textContent = `后台 ${bg.monitoredCount} 守护中`;
     }
     if (bgMenuOpen) renderBgMenu(bg);
   }
@@ -1663,7 +1703,7 @@
         const adj = notice.adjusted
           ? `已调短 ${notice.profileLabel} 倒计时 → ${formatMMSS(notice.newExpirySec)}（触发 ${formatMMSS(notice.newActionAtSec)}）`
           : `已记录样本（当前倒计时 ${formatMMSS(notice.newExpirySec)}）`;
-        toastTxtEl.textContent = `⏱️ 提前冷失 (${formatMMSS(notice.gapSec)} < ${formatMMSS(notice.oldExpirySec)}) · ${adj}`;
+        toastTxtEl.textContent = `⏱️ 缓存提前失效 (${formatMMSS(notice.gapSec)} < ${formatMMSS(notice.oldExpirySec)}) · ${adj}`;
         toastEl.hidden = false;
         return;
       }
@@ -1701,7 +1741,7 @@
       fillEl.style.width = '0%';
       fillEl.removeAttribute('data-tier');
       ttlEl.setAttribute('data-state', 'ok');
-      ttlEl.textContent = '⚡ 待命';
+      ttlEl.textContent = '缓存待命';
       if (calTagEl) calTagEl.hidden = true;
       hitEl.textContent = '';
       clearGraceBanner();
@@ -1744,22 +1784,23 @@
     const compactTriggerSec = tier === 'heavy' ? compactHeavySec : compactModSec;
 
     let state = 'ok';
+    const isExpired = !streaming && idleSec >= expirySec;
     if (streaming) {
       state = 'streaming';
       ttlEl.textContent = '● 生成中';
       if (!detourInProgress) clearGraceBanner();
-    } else if (idleSec >= expirySec) {
+    } else if (isExpired) {
       state = 'cold';
-      ttlEl.textContent = `❄ 已冷 ${formatMMSS(idleSec)}`;
+      ttlEl.textContent = `❄ 已失效 · 空闲 ${formatMMSS(idleSec)}`;
     } else if (idleSec >= actionAtSec || remainingSec <= Math.max(45, expirySec * 0.15)) {
       state = 'danger';
-      ttlEl.textContent = `🔥 余 ${formatMMSS(remainingSec)}`;
+      ttlEl.textContent = `🔥 即将失效 ${formatMMSS(remainingSec)}`;
     } else if (idleSec >= warnAtSec) {
       state = 'warn';
-      ttlEl.textContent = `⏳ 余 ${formatMMSS(remainingSec)}`;
+      ttlEl.textContent = `⏳ 即将失效 ${formatMMSS(remainingSec)}`;
     } else {
       state = 'ok';
-      ttlEl.textContent = `⚡ 余 ${formatMMSS(remainingSec)}`;
+      ttlEl.textContent = `⚡ 失效倒计时 ${formatMMSS(remainingSec)}`;
     }
 
     hostEl.setAttribute('data-state', state);
@@ -1771,15 +1812,17 @@
     let regimeTag = `保活 ${curPings}/${maxPings}`;
     if (snap.isPostCompactEstimate) {
       regimeTag = '已压缩';
+    } else if (isExpired) {
+      regimeTag = curPings > 0 ? `已保活 ${curPings}/${maxPings}` : '';
     } else if (tier === 'heavy') {
       const leftToCompact = Math.max(0, Math.ceil(compactHeavySec - idleSec));
-      regimeTag = (!streaming && autoOn && idleCompactEnabled && idleSec < expirySec && leftToCompact > 0)
-        ? `${formatMMSS(leftToCompact)}后压`
+      regimeTag = (!streaming && autoOn && idleCompactEnabled && leftToCompact > 0)
+        ? `${formatMMSS(leftToCompact)} 后压缩`
         : `≥${Math.round(heavyRatio * 100)}%·${Math.round(compactHeavySec / 60)}m压`;
     } else if (tier === 'moderate') {
       const leftToCompact = Math.max(0, Math.ceil(compactModSec - idleSec));
-      regimeTag = (!streaming && autoOn && idleCompactEnabled && idleSec < expirySec && leftToCompact > 0)
-        ? `${formatMMSS(leftToCompact)}后压`
+      regimeTag = (!streaming && autoOn && idleCompactEnabled && leftToCompact > 0)
+        ? `${formatMMSS(leftToCompact)} 后压缩`
         : `≥${notchPct}%·${Math.round(compactModSec / 60)}m压`;
     }
     const infoText = [hitPct, regimeTag].filter(Boolean).join(' · ');
@@ -1875,11 +1918,11 @@
       if (leftGrace > 0) {
         bannerEl.hidden = false;
         if (desiredType === 'fg-compact') {
-          bannerTxtEl.textContent = `${leftGrace}s 后自动趁热 /compact`;
+          bannerTxtEl.textContent = `${leftGrace}s 后自动 /compact`;
         } else if (desiredType === 'fg-keepalive') {
-          bannerTxtEl.textContent = `${leftGrace}s 后轻保活 (${curPings + 1}/${maxPings})`;
+          bannerTxtEl.textContent = `${leftGrace}s 后自动保活 (${curPings + 1}/${maxPings})`;
         } else {
-          bannerTxtEl.textContent = `${leftGrace}s 后后台压「${graceTargetTitle.slice(0, 14)}」(${detourTarget?.contextPct || 0}%)`;
+          bannerTxtEl.textContent = `${leftGrace}s 后后台压缩「${graceTargetTitle.slice(0, 14)}」(${detourTarget?.contextPct || 0}%)`;
         }
       } else {
         completedEpochs.add(desiredKey);
