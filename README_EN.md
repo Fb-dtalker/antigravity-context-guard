@@ -121,7 +121,11 @@ Run `node ~/.gemini/config/plugins/context-guard/scripts/report.mjs` anytime for
 ### Windows (PowerShell)
 
 ```powershell
-git clone https://gitee.com/fb-aiteam/antigravity-context-guard.git
+# GitHub
+git clone https://github.com/Fb-dtalker/antigravity-context-guard.git
+# Or Gitee mirror (China)
+# git clone https://gitee.com/fb-aiteam/antigravity-context-guard.git
+
 cd antigravity-context-guard
 pwsh -File .\install.ps1
 ```
@@ -129,7 +133,11 @@ pwsh -File .\install.ps1
 ### macOS / Linux (Bash)
 
 ```bash
-git clone https://gitee.com/fb-aiteam/antigravity-context-guard.git
+# GitHub
+git clone https://github.com/Fb-dtalker/antigravity-context-guard.git
+# Or Gitee mirror (China)
+# git clone https://gitee.com/fb-aiteam/antigravity-context-guard.git
+
 cd antigravity-context-guard
 chmod +x install.sh uninstall.sh
 ./install.sh

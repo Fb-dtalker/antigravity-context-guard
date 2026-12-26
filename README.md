@@ -128,7 +128,11 @@ Context Guard 不劫持你的模型 API，也不需要任何云端账号。它�
 ### Windows (PowerShell)
 
 ```powershell
-git clone https://gitee.com/fb-aiteam/antigravity-context-guard.git
+# GitHub
+git clone https://github.com/Fb-dtalker/antigravity-context-guard.git
+# 或 Gitee 国内镜像
+# git clone https://gitee.com/fb-aiteam/antigravity-context-guard.git
+
 cd antigravity-context-guard
 pwsh -File .\install.ps1
 ```
@@ -136,7 +140,11 @@ pwsh -File .\install.ps1
 ### macOS / Linux (Bash)
 
 ```bash
-git clone https://gitee.com/fb-aiteam/antigravity-context-guard.git
+# GitHub
+git clone https://github.com/Fb-dtalker/antigravity-context-guard.git
+# 或 Gitee 国内镜像
+# git clone https://gitee.com/fb-aiteam/antigravity-context-guard.git
+
 cd antigravity-context-guard
 chmod +x install.sh uninstall.sh
 ./install.sh
