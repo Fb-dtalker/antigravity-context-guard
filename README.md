@@ -2,7 +2,7 @@
 
 简体中文 | [English](README_EN.md)
 
-**v2.4.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% 本地回环 · 零外网** · **MIT License**
+**v2.5.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% 本地回环 · 零外网** · **MIT License**
 
 > **Google Antigravity 无人值守上下文缓存与 Token 预算守卫插件。**  
 > 你不用盯着上下文进度条，也不用记得切来切去手动 `/compact`——只要你离开一会儿，**重上下文自动趁热压轻，轻上下文自动静默保活，切走的后台会话同样自动守护。**
@@ -54,7 +54,7 @@ Context Guard 不劫持你的模型 API，也不需要任何云端账号。它�
 
 ![三档无人值守决策流与本地闭环架构](docs/assets/three-tier-architecture.svg)
 
-### 三档空闲自动策略（[lib/policy.mjs](lib/policy.mjs) 统一引擎）
+### 三档空闲自动策略（[lib/domain/policy.mjs](lib/domain/policy.mjs) 统一引擎）
 
 | 上下文水位（/ 512k） | 常规长缓存模型（Gemini Neon / Carbon） | 短缓存模型（Hydrogen / Claude） | 自动执行动作（零人工干预） |
 | :--- | :--- | :--- | :--- |
@@ -62,12 +62,13 @@ Context Guard 不劫持你的模型 API，也不需要任何云端账号。它�
 | **40% ~ 70%（~205k ~ 358k）** | **空闲 10 分钟** | 空闲 3m30s | **自动趁热裸 `/compact`**，吃满 95%+ 热命中完成压缩 |
 | **< 40%（30k ~ 205k）** | 临近失效线（默认 20m） | 临近 3m30s | **不乱压缩**，自动静默保活最多 2 次，留住完整细节 |
 
-### 四项关键防呆与防误杀机制
+### 五项关键防呆与防误杀机制
 
-1. **只响应真实人工操作，绝不抢方向盘**：所有自动动作触发前都先出 **5 秒可取消倒计时条**；输入框有草稿或正在生成时自动跳过；严格过滤 `isTrusted` 合成事件，后台闪切期间只要你动一下键盘/鼠标立即回切避让，失败后进入冷却（用户打断 60s / 其他 5m）自动重试而非永久拉黑。
-2. **Orchestrator 编排混跑模式原生兼容**：`< 40%` 轻上下文后台保活强制锁定原会话 `--model`；遇到 Orchestrator 内部子模型（如 `gemini-helium-xhigh`，不在 `agentapi --model` 白名单内）时，自动降级为全局空闲 ≥60s 时的 **1 秒原生 UI 闪切保活**，完整保留界面所选模型，杜绝切回默认模型引发 0% 命中冷重灌。
-3. **规则/插件变更指纹免疫 + 实测 TTL 自适应**：自动扫描 `~/.gemini/config` 下规则与插件 `mtime`，若两次交互之间改过规则/插件，缓存失效自动归类为「前缀变更」而**绝不误缩倒计时**；遇到真实服务端提前失效则非阻断气泡提示并收紧该模型 TTL，连续 3 次接近上限命中再缓步放宽。
-4. **净增量软硬预算 + 脏输出自动拦截**：自动剔除缓存读与首步冷重灌，只盯住本轮真实新增工作消耗（400k 软收敛 / 1M 或 60 步硬熔断防死循环）；`PreToolUse` 自动把 `>200KB` 大文件/锁文件 `Get-Content` 改写为 `-Tail 120`、给裸 `git log -p` 补 `-n 10`、拦截无界 `dir /s` / `tree /f`。
+1. **只响应真实人工操作，绝不抢方向盘**：所有自动动作触发前都先出 **5 秒可取消倒计时条**；输入框有草稿、正在生成或存在交互确认弹窗时自动跳过；严格过滤 `isTrusted` 合成事件，后台闪切期间只要你动一下键盘/鼠标立即回切避让，失败后进入冷却（用户打断 60s / 其他 5m）自动重试而非永久拉黑。
+2. **等待长后台任务时自动跳过排队趁热执行**：当会话正在等待耗时渲染/编译等后台任务完成而空闲进入冷却期，Antigravity 会把直接发送的 `/compact` 或保活指令放入 `Queued Messages` 等待后台结束导致缓存过期。Context Guard 在发送前记录已有排队行快照，仅识别本插件刚发出的行并在非流式状态下自动点击 `Send Now (→)` 趁热立即执行——**既不中断后台任务，也绝不误触用户自己排队的其他消息**，且具备防重复排队与交互弹窗避让护栏。
+3. **Orchestrator 编排混跑模式原生兼容**：`< 40%` 轻上下文后台保活强制锁定原会话 `--model`；遇到 Orchestrator 内部子模型（如 `gemini-helium-xhigh`，不在 `agentapi --model` 白名单内）时，自动降级为全局空闲 ≥60s 时的 **1 秒原生 UI 闪切保活**，完整保留界面所选模型，杜绝切回默认模型引发 0% 命中冷重灌。
+4. **规则/插件变更指纹免疫 + 实测 TTL 自适应**：自动扫描 `~/.gemini/config` 下规则与插件 `mtime`，若两次交互之间改过规则/插件，缓存失效自动归类为「前缀变更」而**绝不误缩倒计时**；遇到真实服务端提前失效则非阻断气泡提示并收紧该模型 TTL，连续 3 次接近上限命中再缓步放宽。
+5. **净增量软硬预算 + 脏输出自动拦截**：自动剔除缓存读与首步冷重灌，只盯住本轮真实新增工作消耗（400k 软收敛 / 1M 或 60 步硬熔断防死循环）；`PreToolUse` 自动把 `>200KB` 大文件/锁文件 `Get-Content` 改写为 `-Tail 120`、给裸 `git log -p` 补 `-n 10`、拦截无界 `dir /s` / `tree /f`。
 
 ---
 
@@ -206,9 +207,9 @@ npm test
 
 ## 七、模块架构与隐私安全声明
 
-### 精简零依赖架构
-- **后端核心**（`lib/`）：按职责拆分为策略引擎（`policy.mjs`）、Transcript 解析（`transcript.mjs`）、自适应 TTL 与规则指纹盾（`adaptive-ttl.mjs`）、后台守护（`bg-keeper.mjs`）、Hook 核心（`hooks-core.mjs`）与统计引擎（`stats.mjs`）。
-- **前端 HUD**（`sidecars/hud-daemon/client/`）：声明式 `h()` 微原语（`dom.js`）+ 纯 ES 模块单一 ViewModel（`state.js`，直接被 `node:test` 单测覆盖）+ 原生 CSS Nesting（`hud.css`）+ 独立浮层/菜单/自动机共 8 个单职责小文件，Sidecar 启动时内存拼装，且单测内置 `≤ 400` 行单文件防膨胀护栏。
+### 六层单向依赖零依赖架构
+- **后端分层**（`lib/`）：严格按单向依赖拆分为 `lib/core/`（纯格式化、原子文件/JSONL 存储、Hook CLI 公共入口）→ `lib/domain/`（纯策略引擎 `policy.mjs`、后台策略 `bg-policy.mjs`、Transcript 解析、命令守卫、TTL 数学与默认配置）→ `lib/infra/`（配置迁移、`agentapi` / `ConversationService` 适配、本地 brain 扫描、校准与 mtime 盾）→ `lib/app/`（自适应 TTL 编排、统计聚合与生命周期 Hook 入口）。
+- **Sidecar 与前端 HUD**（`sidecars/hud-daemon/`）：服务端拆分为 `main.mjs`、`bundler.mjs`、`cdp.mjs`、`detour.mjs`、`snapshot.mjs`、`events.mjs`、`bg-runner.mjs`、`runtime.mjs` 8 个模块；浏览器端 `client/` 拆分为声明式 `dom.js`、纯状态与 ViewModel（`state.js` / `viewmodel.js`）、队列提权（`queue-promoter.js`）、输入与闪切（`composer.js`）、浮层与面板控制器等 13 个单职责 JS + `hud.css`，启动时内存拼装，单测内置 **`≤ 260` 行单文件上限与跨层单向依赖架构守卫**。
 
 ### 隐私与安全声明
 - **100% 本地运行、零外网遥测**：插件仅通过本机回环接口与 Antigravity 本地语言服务及 DevTools 端口通信，绝不向任何外部服务器发送对话内容、日志或统计数据。

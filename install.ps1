@@ -21,35 +21,37 @@ try {
     Pop-Location
 }
 
-$dirs = @(
-    $TargetRoot,
-    (Join-Path $TargetRoot 'lib'),
-    (Join-Path $TargetRoot 'rules'),
-    (Join-Path $TargetRoot 'scripts'),
-    (Join-Path $TargetRoot 'sidecars\hud-daemon'),
-    (Join-Path $TargetRoot 'sidecars\hud-daemon\client'),
-    $DataRoot
-)
-foreach ($d in $dirs) {
+function Sync-CodeTree {
+    param([string]$SrcDir, [string]$DstDir, [string[]]$IncludeExt = @('.mjs', '.js', '.css', '.json'))
+    New-Item -ItemType Directory -Force -Path $DstDir | Out-Null
+    $expected = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    Get-ChildItem -Path $SrcDir -Recurse -File | Where-Object { $IncludeExt -contains $_.Extension.ToLowerInvariant() } | ForEach-Object {
+        $rel = $_.FullName.Substring($SrcDir.Length).TrimStart('\', '/')
+        $dst = Join-Path $DstDir $rel
+        [void]$expected.Add($dst)
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+        Copy-Item -Force $_.FullName $dst
+    }
+    Get-ChildItem -Path $DstDir -Recurse -File | Where-Object { $IncludeExt -contains $_.Extension.ToLowerInvariant() } | ForEach-Object {
+        if (-not $expected.Contains($_.FullName)) { Remove-Item -Force -ErrorAction SilentlyContinue $_.FullName }
+    }
+}
+
+foreach ($d in @($TargetRoot, (Join-Path $TargetRoot 'rules'), $DataRoot)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
-Copy-Item -Force (Join-Path $SourceRoot 'plugin.json') (Join-Path $TargetRoot 'plugin.json')
-Copy-Item -Force (Join-Path $SourceRoot 'package.json') (Join-Path $TargetRoot 'package.json')
-Copy-Item -Force (Join-Path $SourceRoot 'hooks.json') (Join-Path $TargetRoot 'hooks.json')
-Copy-Item -Force (Join-Path $SourceRoot 'README.md') (Join-Path $TargetRoot 'README.md')
-Copy-Item -Force (Join-Path $SourceRoot 'rules\AGENTS.md') (Join-Path $TargetRoot 'rules\AGENTS.md')
-Copy-Item -Force (Join-Path $SourceRoot 'lib\*.mjs') (Join-Path $TargetRoot 'lib')
-Copy-Item -Force (Join-Path $SourceRoot 'scripts\*.mjs') (Join-Path $TargetRoot 'scripts')
-Copy-Item -Force (Join-Path $SourceRoot 'sidecars\hud-daemon\sidecar.json') (Join-Path $TargetRoot 'sidecars\hud-daemon\sidecar.json')
-Copy-Item -Force (Join-Path $SourceRoot 'sidecars\hud-daemon\main.mjs') (Join-Path $TargetRoot 'sidecars\hud-daemon\main.mjs')
-Copy-Item -Force (Join-Path $SourceRoot 'sidecars\hud-daemon\client\*') (Join-Path $TargetRoot 'sidecars\hud-daemon\client')
-$legacyHud = Join-Path $TargetRoot 'sidecars\hud-daemon\hud-client.js'
-if (Test-Path $legacyHud) { Remove-Item -Force $legacyHud }
+foreach ($f in @('plugin.json', 'package.json', 'hooks.json', 'README.md', 'rules\AGENTS.md')) {
+    Copy-Item -Force (Join-Path $SourceRoot $f) (Join-Path $TargetRoot $f)
+}
+
+Sync-CodeTree -SrcDir (Join-Path $SourceRoot 'lib') -DstDir (Join-Path $TargetRoot 'lib') -IncludeExt @('.mjs')
+Sync-CodeTree -SrcDir (Join-Path $SourceRoot 'scripts') -DstDir (Join-Path $TargetRoot 'scripts') -IncludeExt @('.mjs')
+Sync-CodeTree -SrcDir (Join-Path $SourceRoot 'sidecars\hud-daemon') -DstDir (Join-Path $TargetRoot 'sidecars\hud-daemon')
 
 # Seed persistent config non-destructively (independent of caller CWD)
 $env:CONTEXT_GUARD_DATA_DIR = $DataRoot
-$cfgModUrl = ([System.Uri](Join-Path $TargetRoot 'lib\config.mjs')).AbsoluteUri
+$cfgModUrl = ([System.Uri](Join-Path $TargetRoot 'lib\infra\config.mjs')).AbsoluteUri
 node --input-type=module -e "import { ensureConfigSeeded } from '$cfgModUrl'; console.log('Config ready:', ensureConfigSeeded());"
 if ($LASTEXITCODE -ne 0) { throw 'Config seeding/migration failed.' }
 

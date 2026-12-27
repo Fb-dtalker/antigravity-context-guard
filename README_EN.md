@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-**v2.4.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
+**v2.5.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
 
 > **Unattended context-cache & token-budget guard plugin for Google Antigravity.**  
 > Stop babysitting context meters or switching tabs to manually run `/compact`. Whenever you step away, **heavy sessions compact automatically while the prompt cache is still hot, light sessions stay warm silently, and background sessions are guarded automatically too.**
@@ -54,7 +54,7 @@ Context Guard never proxies your LLM API requests or transmits anything off your
 
 ![3-Tier Unattended Policy Engine and Local Zero-Proxy Architecture](docs/assets/three-tier-architecture-en.svg)
 
-### 3-Tier Unattended Idle Policy ([lib/policy.mjs](lib/policy.mjs))
+### 3-Tier Unattended Idle Policy ([lib/domain/policy.mjs](lib/domain/policy.mjs))
 
 | Context Fill (`/ 512k`) | Standard Cache Models (Gemini Neon / Carbon) | Short-TTL Models (Hydrogen / Claude) | Automated Action (Zero Intervention) |
 | :--- | :--- | :--- | :--- |
@@ -64,10 +64,11 @@ Context Guard never proxies your LLM API requests or transmits anything off your
 
 ### Key Safety Guardrails
 
-1. **Never Fights the User**: Shows a **5-second cancellable banner** before firing; skips if the composer has unsent text or is streaming; filters synthetic DOM events (`isTrusted`) so only genuine keyboard/mouse activity interrupts background detours, with bounded retry cooldowns (60s after user interrupt, 5m after structural skip).
-2. **Orchestrator Mode Native Compatibility**: Background `< 40%` keep-alives strictly lock `--model=<activeModel>`. When an Orchestrator session pauses on an internal sub-model (such as `gemini-helium-xhigh`, absent from `agentapi --model`), Context Guard seamlessly falls back to a **1-second UI detour keep-alive**, preserving the exact UI model selector.
-3. **Customization `mtime` Shield + Adaptive TTL**: Scans `~/.gemini/config` rules/plugins `mtime` so cache misses caused by editing rules are classified as prefix changes and **never tighten TTL**. Genuine server-side early evictions show a non-blocking toast and tighten that model's TTL automatically (with one-click reset to defaults).
-4. **Net-Increment Budgets & `PreToolUse` Bloat Protection**: Excludes cache reads and unavoidable turn-0 cold refills to track true net work spend (`400k` soft nudge / `1M` & `60`-step hard circuit breaker). Automatically rewrites `>200KB` file/lockfile reads to `-Tail 120`, caps bare `git log -p` to `-n 10`, and blocks unbounded recursive directory dumps.
+1. **Never Fights the User**: Shows a **5-second cancellable banner** before firing; skips if the composer has unsent text, is streaming, or has a pending interaction takeover card; filters synthetic DOM events (`isTrusted`) so only genuine keyboard/mouse activity interrupts background detours, with bounded retry cooldowns (60s after user interrupt, 5m after structural skip).
+2. **Auto-Promotes Queued `/compact` & Keep-Alive During Long Background Tasks**: When a session is waiting on a long background render/build task, Antigravity queues newly sent commands in `Queued Messages` until the background task finishes, causing hot cache expiry. Context Guard snapshots pre-existing queued rows before submitting and automatically clicks `Send Now (→)` exclusively on its own newly queued row while `!isSessionStreaming()`—executing immediately on hot cache **without interrupting the running background task or touching user-queued messages**, with duplicate-queue and takeover guards.
+3. **Orchestrator Mode Native Compatibility**: Background `< 40%` keep-alives strictly lock `--model=<activeModel>`. When an Orchestrator session pauses on an internal sub-model (such as `gemini-helium-xhigh`, absent from `agentapi --model`), Context Guard seamlessly falls back to a **1-second UI detour keep-alive**, preserving the exact UI model selector.
+4. **Customization `mtime` Shield + Adaptive TTL**: Scans `~/.gemini/config` rules/plugins `mtime` so cache misses caused by editing rules are classified as prefix changes and **never tighten TTL**. Genuine server-side early evictions show a non-blocking toast and tighten that model's TTL automatically (with one-click reset to defaults).
+5. **Net-Increment Budgets & `PreToolUse` Bloat Protection**: Excludes cache reads and unavoidable turn-0 cold refills to track true net work spend (`400k` soft nudge / `1M` & `60`-step hard circuit breaker). Automatically rewrites `>200KB` file/lockfile reads to `-Tail 120`, caps bare `git log -p` to `-n 10`, and blocks unbounded recursive directory dumps.
 
 ---
 
@@ -176,7 +177,7 @@ Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json`
 | `hardCircuitBreaker` | `maxTurnNetTokens` / `maxInvocationsPerTurn` | `1000000` / `60` | Hard circuit breaker against runaway tool loops |
 
 ```bash
-# Run full unit tests (policy engine, pure ViewModel state.js, <=400-line module guardrail)
+# Run full unit tests (policy engine, pure ViewModel, queue auto-promote, <=260-line & layered architecture guardrails)
 npm test
 ```
 

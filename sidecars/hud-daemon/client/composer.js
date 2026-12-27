@@ -1,95 +1,4 @@
-// Antigravity DOM composer automation & 1-second background detour engine.
-
-function getConversationId() {
-  // 1. Authoritative composer-scope check: always match the composer box where the HUD is mounted.
-  //    New-conversation containers carry `data-chat-drop-id="new-conversation..."` and have no UUID yet.
-  const box = findMainComposerBox();
-  if (box) {
-    const dropId = String(box.closest?.('[data-chat-drop-id]')?.getAttribute?.('data-chat-drop-id') || '').trim();
-    if (/^new-conversation/i.test(dropId)) return '';
-    const viewEl = box.closest?.('[data-testid="conversation-view"][data-cascade-id]');
-    if (viewEl) return normalizeUuid(viewEl.getAttribute?.('data-cascade-id'));
-    const dropUuid = normalizeUuid(dropId);
-    if (dropUuid) return dropUuid;
-  }
-
-  // 2. URL route check (/c/<uuid> or /forked/<src>/<newUuid>).
-  const pathname = String(win.location?.pathname || '');
-  const m = pathname.match(UUID_RE) || pathname.match(FORKED_UUID_RE);
-  if (m?.[1]) return m[1];
-
-  // 3. Explicit non-conversation SPA routes (Home / New Task "/", settings, etc.) must never grab sidebar rows.
-  if (NON_CONV_ROUTE_RE.test(pathname)) return '';
-
-  // 4. Embedded host fallback (e.g., workbench without /c/<uuid> URL): only trust a visible conversation-view
-  //    or an explicitly selected sidebar row — never fall back to an unselected bare `[data-cascade-id]`.
-  const activeView = [...qa('[data-testid="conversation-view"][data-cascade-id]')].find((el) => el.offsetParent !== null);
-  const viewCid = normalizeUuid(activeView?.getAttribute?.('data-cascade-id'));
-  if (viewCid) return viewCid;
-
-  const row = qs('[data-testid="conversation-row-sidebar"][data-selected="true"]');
-  return normalizeUuid(row?.getAttribute?.('data-cascade-id') || row?.dataset?.cascadeId);
-}
-
-function getVisibleConversationIds() {
-  const ids = new Set();
-  const focused = getConversationId();
-  if (focused) ids.add(focused);
-  for (const el of qa('[data-testid="conversation-view"][data-cascade-id]')) {
-    if (el.offsetParent === null) continue;
-    const cid = normalizeUuid(el.getAttribute('data-cascade-id'));
-    if (cid) ids.add(cid);
-  }
-  return [...ids];
-}
-
-function getVisibleSidebarConversationIds() {
-  const ids = new Set();
-  for (const row of qa('[data-testid="conversation-row-sidebar"][data-cascade-id]')) {
-    if (row.offsetParent === null) continue;
-    const cid = String(row.getAttribute('data-cascade-id') || row.dataset?.cascadeId || '').trim();
-    if (cid) ids.add(cid);
-    if (ids.size >= 200) break;
-  }
-  return [...ids];
-}
-
-function jumpToConversation(cid) {
-  if (!cid) return false;
-  const row = [...qa(`[data-testid="conversation-row-sidebar"][data-cascade-id="${cid}"]`)].find((el) => el.offsetParent !== null)
-    || qs(`[data-testid="conversation-row-sidebar"][data-cascade-id="${cid}"]`);
-  if (row) {
-    safe(() => (qs('a', row) || row).click?.());
-    return true;
-  }
-  if (win.history?.pushState) {
-    safe(() => {
-      win.history.pushState({}, '', `/c/${cid}`);
-      const Pop = win.PopStateEvent || G.PopStateEvent;
-      if (Pop) win.dispatchEvent(new Pop('popstate'));
-    });
-    return true;
-  }
-  return false;
-}
-
-function findMainComposerBox() {
-  const boxes = [...qa(BOX_SEL)].filter((el) => !inSide(el) && el.offsetParent !== null);
-  return boxes.find((el) => !el.closest?.('[data-pane-unfocused]')) || boxes[0] || null;
-}
-
-function findMainEditor() {
-  const box = findMainComposerBox();
-  if (!box) return null;
-  const ed = qs(CE_SEL, box);
-  return ed && !inSide(ed) ? ed : null;
-}
-
-function isSessionStreaming() {
-  const box = findMainComposerBox();
-  if (!box) return false;
-  return [...qa(STOP_SEL, box)].some((el) => !inSide(el) && el.offsetParent !== null);
-}
+// Composer editor input automation, command submission, and 1-second background detour engine.
 
 function fireEvt(ed, ctor, type, init) {
   if (!ed?.dispatchEvent) return;
@@ -149,21 +58,29 @@ function clickSendOrEnter(ed) {
   return { ok: true, method: 'enter-key' };
 }
 
-async function submitCompactCommand({ requireEmpty = true, instruction = '', expectedCid = '' } = {}) {
+function checkSubmitPreconditions({ requireEmpty, expectedCid }) {
   const ed = findMainEditor();
-  if (!ed) return { ok: false, reason: 'no-composer' };
-  if (isSessionStreaming()) return { ok: false, reason: 'streaming' };
-  if (requireEmpty && editorText(ed).length > 0) return { ok: false, reason: 'draft-not-empty' };
-
+  if (!ed) return { error: { ok: false, reason: 'no-composer' } };
+  if (isSessionStreaming()) return { error: { ok: false, reason: 'streaming' } };
+  if (hasBlockingTakeover()) return { error: { ok: false, reason: 'interaction-pending' } };
+  if (requireEmpty && editorText(ed).length > 0) return { error: { ok: false, reason: 'draft-not-empty' } };
   const startCid = getConversationId();
-  if (!startCid) return { ok: false, reason: 'no-conversation' };
-  if (expectedCid && startCid !== expectedCid) return { ok: false, reason: 'session-changed' };
-  insertText(ed, '/compact');
+  if (!startCid) return { error: { ok: false, reason: 'no-conversation' } };
+  if (expectedCid && startCid !== expectedCid) return { error: { ok: false, reason: 'session-changed' } };
+  return { ed, startCid };
+}
 
+async function submitCompactCommand({ requireEmpty = true, instruction = '', expectedCid = '', shouldAbort = null } = {}) {
+  const pre = checkSubmitPreconditions({ requireEmpty, expectedCid });
+  if (pre.error) return pre.error;
+  const { ed, startCid } = pre;
+
+  insertText(ed, '/compact');
   let pickEl = null;
   for (let i = 0; i < 12 && !pickEl; i++) {
     await sleep(45);
     if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
+    if (shouldAbort?.()) return { ok: false, reason: 'user-interrupted' };
     for (const opt of qa(SLASH_SEL)) {
       if (opt.getAttribute?.('aria-disabled') === 'true') continue;
       const lblEl = qs('[data-testid="menu-option-label"]', opt);
@@ -177,6 +94,7 @@ async function submitCompactCommand({ requireEmpty = true, instruction = '', exp
   if (pickEl?.click) safe(() => pickEl.click());
   await sleep(75);
   if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
+  if (shouldAbort?.()) return { ok: false, reason: 'user-interrupted' };
 
   const cleanInstr = String(instruction || '').trim();
   if (cleanInstr) {
@@ -185,22 +103,27 @@ async function submitCompactCommand({ requireEmpty = true, instruction = '', exp
     await sleep(45);
     if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
   }
-  return clickSendOrEnter(ed);
+
+  const preQueuedIds = getQueuedMsgIds(findMainComposerBox());
+  const sendRes = clickSendOrEnter(ed);
+  const promo = await promoteNewlyQueuedCommand({ preQueuedIds, kind: 'compact', startCid, shouldAbort });
+  return finalizeQueuedSubmit(sendRes, promo);
 }
 
-async function submitKeepWarmPrompt(promptText, { requireEmpty = true, expectedCid = '' } = {}) {
-  const ed = findMainEditor();
-  if (!ed) return { ok: false, reason: 'no-composer' };
-  if (isSessionStreaming()) return { ok: false, reason: 'streaming' };
-  if (requireEmpty && editorText(ed).length > 0) return { ok: false, reason: 'draft-not-empty' };
+async function submitKeepWarmPrompt(promptText, { requireEmpty = true, expectedCid = '', shouldAbort = null } = {}) {
+  const pre = checkSubmitPreconditions({ requireEmpty, expectedCid });
+  if (pre.error) return pre.error;
+  const { ed, startCid } = pre;
 
-  const startCid = getConversationId();
-  if (!startCid) return { ok: false, reason: 'no-conversation' };
-  if (expectedCid && startCid !== expectedCid) return { ok: false, reason: 'session-changed' };
   insertText(ed, promptText);
   await sleep(60);
   if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
-  return clickSendOrEnter(ed);
+  if (shouldAbort?.()) return { ok: false, reason: 'user-interrupted' };
+
+  const preQueuedIds = getQueuedMsgIds(findMainComposerBox());
+  const sendRes = clickSendOrEnter(ed);
+  const promo = await promoteNewlyQueuedCommand({ preQueuedIds, kind: 'keepalive', expectedText: promptText, startCid, shouldAbort });
+  return finalizeQueuedSubmit(sendRes, promo);
 }
 
 async function executeDetourCompact(target, { getActivityTs, keepWarmPrompt, onStateChange }) {
@@ -233,9 +156,9 @@ async function executeDetourCompact(target, { getActivityTs, keepWarmPrompt, onS
     if (isInterrupted()) { jumpToConversation(origCid); return { ok: false, reason: 'user-interrupted' }; }
 
     const res = target.detourKind === 'keepalive'
-      ? await submitKeepWarmPrompt(keepWarmPrompt, { requireEmpty: true, expectedCid: target.conversationId })
-      : await submitCompactCommand({ requireEmpty: true, instruction: '', expectedCid: target.conversationId });
-    if (res.ok) await sleep(450);
+      ? await submitKeepWarmPrompt(keepWarmPrompt, { requireEmpty: true, expectedCid: target.conversationId, shouldAbort: isInterrupted })
+      : await submitCompactCommand({ requireEmpty: true, instruction: '', expectedCid: target.conversationId, shouldAbort: isInterrupted });
+    if (res.ok) await sleep(res.promotedFromQueue ? 250 : 200);
     jumpToConversation(origCid);
     await sleep(200);
     return res;

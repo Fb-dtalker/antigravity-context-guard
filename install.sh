@@ -15,7 +15,7 @@ mkdir -p \
   "$TARGET_ROOT/lib" \
   "$TARGET_ROOT/rules" \
   "$TARGET_ROOT/scripts" \
-  "$TARGET_ROOT/sidecars/hud-daemon/client" \
+  "$TARGET_ROOT/sidecars/hud-daemon" \
   "$DATA_ROOT"
 
 cp -f "$SOURCE_ROOT/plugin.json" "$TARGET_ROOT/plugin.json"
@@ -23,18 +23,21 @@ cp -f "$SOURCE_ROOT/package.json" "$TARGET_ROOT/package.json"
 cp -f "$SOURCE_ROOT/hooks.json" "$TARGET_ROOT/hooks.json"
 cp -f "$SOURCE_ROOT/README.md" "$TARGET_ROOT/README.md"
 cp -f "$SOURCE_ROOT/rules/AGENTS.md" "$TARGET_ROOT/rules/AGENTS.md"
-cp -f "$SOURCE_ROOT"/lib/*.mjs "$TARGET_ROOT/lib/"
+
+# Clean legacy flat modules before copying layered v2.5.0 trees (in-place safe for active CWD)
+rm -f "$TARGET_ROOT"/lib/*.mjs "$TARGET_ROOT/sidecars/hud-daemon/hud-client.js"
+rm -rf "$TARGET_ROOT/lib/core" "$TARGET_ROOT/lib/domain" "$TARGET_ROOT/lib/infra" "$TARGET_ROOT/lib/app"
+rm -rf "$TARGET_ROOT/sidecars/hud-daemon/client"
+
+cp -R "$SOURCE_ROOT/lib/." "$TARGET_ROOT/lib/"
 cp -f "$SOURCE_ROOT"/scripts/*.mjs "$TARGET_ROOT/scripts/"
-cp -f "$SOURCE_ROOT/sidecars/hud-daemon/sidecar.json" "$TARGET_ROOT/sidecars/hud-daemon/sidecar.json"
-cp -f "$SOURCE_ROOT/sidecars/hud-daemon/main.mjs" "$TARGET_ROOT/sidecars/hud-daemon/main.mjs"
-cp -f "$SOURCE_ROOT"/sidecars/hud-daemon/client/* "$TARGET_ROOT/sidecars/hud-daemon/client/"
-rm -f "$TARGET_ROOT/sidecars/hud-daemon/hud-client.js"
+cp -R "$SOURCE_ROOT/sidecars/hud-daemon/." "$TARGET_ROOT/sidecars/hud-daemon/"
 
 CONTEXT_GUARD_DATA_DIR="$DATA_ROOT" node --input-type=module -e "
 import { pathToFileURL } from 'node:url';
 const mod = await import(pathToFileURL(process.argv[1]).href);
 console.log('Config ready:', mod.ensureConfigSeeded());
-" "$TARGET_ROOT/lib/config.mjs"
+" "$TARGET_ROOT/lib/infra/config.mjs"
 
 echo ""
 echo "Deployed context-guard plugin to: $TARGET_ROOT"

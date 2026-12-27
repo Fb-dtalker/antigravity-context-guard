@@ -35,7 +35,7 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, onDetourBu
 
   function tick({ snap, vm, nowMs, streaming, autoOn }) {
     if (!vm?.hasData || detourBusy) return;
-    if (streaming) { clearGrace(); return; }
+    if (streaming || hasBlockingTakeover()) { clearGrace(); return; }
 
     const fgKey = `fg:${snap.conversationId || ''}:${snap.lastPlannerAtMs || 0}`;
     const ed = findMainEditor();
@@ -51,9 +51,13 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, onDetourBu
 
     if (!doc.hidden && autoOn && !actionBusy && editorEmpty && !recentlyTyped && !snap.isPostCompactEstimate) {
       if (!vm.isExpired && !completedEpochs.has(fgKey) && nowMs >= (localRetryAfterMs.get(fgKey) || 0)) {
-        if (vm.idleCompactEnabled && vm.tier !== 'light' && vm.idleSec >= vm.compactTriggerSec) {
+        if (vm.idleCompactEnabled && vm.tier !== 'light' && vm.idleSec >= vm.compactTriggerSec && !hasQueuedCommand('compact')) {
           desiredType = 'fg-compact'; desiredKey = fgKey;
-        } else if (vm.tier === 'light' && !vm.keepAliveSkipped && vm.total >= vm.minKeepWarm && vm.idleSec >= vm.actionAtSec && vm.curPings < vm.maxPings) {
+        } else if (
+          vm.tier === 'light' && !vm.keepAliveSkipped && vm.total >= vm.minKeepWarm &&
+          vm.idleSec >= vm.actionAtSec && vm.curPings < vm.maxPings &&
+          !hasQueuedCommand('keepalive', snap.keepWarmPrompt)
+        ) {
           desiredType = 'fg-keepalive'; desiredKey = fgKey;
         }
       }
@@ -108,12 +112,16 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, onDetourBu
           onEmit(isKa ? 'bg_keepalive_detour' : 'auto_compact_detour', {
             conversationId: runTarget.conversationId, title: runTarget.title, model: runTarget.model || '',
             totalContextTokens: runTarget.totalContextTokens || 0, contextPct: runTarget.contextPct || 0,
-            tier: runTarget.tier || '', epochKey: runTarget.epochKey || '',
+            tier: runTarget.tier || '', reason: res.promotedFromQueue ? 'promoted-from-queue' : '',
+            epochKey: runTarget.epochKey || '',
           });
           onFlash(isKa ? `✓ 已后台保活「${runTarget.title.slice(0, 16)}」` : `✓ 已后台自动压「${runTarget.title.slice(0, 16)}」`, 6000);
         } else {
-          completedEpochs.delete(desiredKey);
-          localRetryAfterMs.set(desiredKey, Date.now() + (res.reason === 'user-interrupted' ? 60_000 : 300_000));
+          const stuckInQueue = res.reason === 'queued-not-sent' || res.reason === 'queued-streaming';
+          if (!stuckInQueue) {
+            completedEpochs.delete(desiredKey);
+            localRetryAfterMs.set(desiredKey, Date.now() + (res.reason === 'user-interrupted' ? 60_000 : 300_000));
+          }
           onEmit('detour_failed', {
             conversationId: runTarget.conversationId, title: runTarget.title, model: runTarget.model || '',
             totalContextTokens: runTarget.totalContextTokens || 0, contextPct: runTarget.contextPct || 0,
@@ -134,13 +142,20 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, onDetourBu
       if (res.ok) {
         localRetryAfterMs.delete(desiredKey);
         onEmit(runType === 'fg-compact' ? 'auto_compact_fg' : 'fg_keepalive', {
-          totalContextTokens: vm.total, contextPct: vm.pct, tier: vm.tier, epochKey: desiredKey,
+          totalContextTokens: vm.total, contextPct: vm.pct, tier: vm.tier,
+          reason: res.promotedFromQueue ? 'promoted-from-queue' : '', epochKey: desiredKey,
         });
-        onFlash(runType === 'fg-compact' ? '✓ 已自动 /compact' : `✓ 已保活 (${vm.curPings + 1}/${vm.maxPings})`, 5000);
+        const okMsg = runType === 'fg-compact'
+          ? (res.promotedFromQueue ? '✓ 已立即 /compact（跳过排队）' : '✓ 已自动 /compact')
+          : (res.promotedFromQueue ? `✓ 已立即保活 (${vm.curPings + 1}/${vm.maxPings})` : `✓ 已保活 (${vm.curPings + 1}/${vm.maxPings})`);
+        onFlash(okMsg, 5000);
       } else {
-        completedEpochs.delete(desiredKey);
-        localRetryAfterMs.set(desiredKey, Date.now() + 60_000);
-        onFlash(`已跳过 (${res.reason})`, 4000);
+        const stuckInQueue = res.reason === 'queued-not-sent' || res.reason === 'queued-streaming';
+        if (!stuckInQueue) {
+          completedEpochs.delete(desiredKey);
+          localRetryAfterMs.set(desiredKey, Date.now() + 60_000);
+        }
+        onFlash(stuckInQueue ? formatCompactSkipReason(res.reason) : `已跳过 (${res.reason})`, 4000);
       }
     }).finally(() => { actionBusy = false; });
   }

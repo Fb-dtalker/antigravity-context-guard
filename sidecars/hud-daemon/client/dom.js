@@ -8,6 +8,12 @@ const STOP_SEL = '[data-testid="stop-button"], [data-testid="cancel-button"], [d
 const SLASH_SEL = '[id^="typeahead-item-"][role="option"], [role="listbox"] [role="option"], [data-testid="slash-command-menu"] [role="option"]';
 const SEND_SEL = '[data-testid="input-send-button"], [data-testid="send-button"], [data-testid="agent-input-box"] button[type="submit"]';
 const SIDE_SEL = '[data-side-panel-focus-scope="true"], [data-testid="side-question-panel"]';
+const QUEUED_ROW_SEL = '[data-queued-msg-id]';
+const QUEUED_LIST_SEL = '[data-testid="queued-messages-list"]';
+const QUEUED_EXPAND_SEL = '[data-testid="queued-messages-expand-button"]';
+const QUEUED_SEND_NOW_SEL = 'button[data-queued-action="send-now"]';
+const QUEUED_DEC_SEL = '[data-testid="queued-decorators"]';
+const TAKEOVER_SEL = '[data-testid="interaction-takeover-card"]';
 const UUID_RE = /\/c\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})/i;
 const FORKED_UUID_RE = /\/forked\/[\da-f-]+\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})/i;
 const EXACT_UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;

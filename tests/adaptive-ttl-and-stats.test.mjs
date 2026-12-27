@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+import { analyzeTranscript } from '../lib/domain/transcript.mjs';
+import { loadConfig, resolveModelProfile } from '../lib/infra/config.mjs';
+import { getLatestCustomizationMtimeMs } from '../lib/infra/customization-mtime.mjs';
+import { readCalibrationStore, resetProfileCalibration } from '../lib/infra/calibration-store.mjs';
+import { evaluateAndRecordAdaptiveTtl, getProfileCalibrationSummary } from '../lib/app/adaptive-ttl.mjs';
+import { computeTelemetryStats, buildHudStatsSummary } from '../lib/app/stats.mjs';
+import { ROOT, mkTmpDir, writeJsonl } from './helpers/fixtures.mjs';
+
+test('adaptive TTL filters prefix invalidation, shrinks early eviction to floor, relaxes on warm hits, and resets', () => {
+  const tmp = mkTmpDir();
+  const dataDir = path.join(tmp, 'data');
+  const t0 = Date.parse('2026-12-25T05:00:00Z');
+  const cfg0 = loadConfig(dataDir);
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', cfg0).expirySec, 1560);
+
+  // 1. Short-gap miss (140s) -> prefix invalidation, must NOT shrink TTL
+  const tShort = path.join(tmp, 'short.jsonl');
+  writeJsonl(tShort, [
+    { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0).toISOString(), input_tokens: 325000, cache_read_tokens: 0, output_tokens: 500 },
+    { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 140000).toISOString(), input_tokens: 327000, cache_read_tokens: 0, output_tokens: 500 },
+  ]);
+  const rShort = evaluateAndRecordAdaptiveTtl({ conversationId: 'conv-short', stats: analyzeTranscript(tShort, { nowMs: t0 + 145000 }), config: cfg0, dataDir, nowMs: t0 + 145000 });
+  assert.equal(rShort.detected, false);
+  assert.equal(rShort.kind, 'prefix_invalidation_suspected');
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
+
+  // 2. Customization mtime shield -> rule/plugin edit between turns must NOT shrink TTL
+  const fakeGeminiCfg = path.join(tmp, 'gemini-cfg');
+  const fakeRuleFile = path.join(fakeGeminiCfg, 'plugins', 'demo', 'rules', 'AGENTS.md');
+  fs.mkdirSync(path.dirname(fakeRuleFile), { recursive: true });
+  fs.writeFileSync(fakeRuleFile, '# rule updated\n', 'utf8');
+  assert.ok(getLatestCustomizationMtimeMs({ geminiConfigDir: fakeGeminiCfg }) > 0);
+
+  const tRuleEdit = path.join(tmp, 'rule-edit.jsonl');
+  writeJsonl(tRuleEdit, [
+    { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0).toISOString(), input_tokens: 240000, cache_read_tokens: 0, output_tokens: 500 },
+    { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 508000).toISOString(), input_tokens: 245000, cache_read_tokens: 0, output_tokens: 500 },
+  ]);
+  const rRuleEdit = evaluateAndRecordAdaptiveTtl({
+    conversationId: 'conv-rule-edit',
+    stats: analyzeTranscript(tRuleEdit, { nowMs: t0 + 510000 }),
+    config: cfg0, dataDir, nowMs: t0 + 510000, customizationMtimeMs: t0 + 490000,
+  });
+  assert.equal(rRuleEdit.kind, 'customization_prefix_invalidation');
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
+
+  // 3. Genuine 18m early eviction shrinks to round(1080 * 0.92)
+  const tEarly = path.join(tmp, 'early.jsonl');
+  writeJsonl(tEarly, [
+    { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0).toISOString(), input_tokens: 180000, cache_read_tokens: 0, output_tokens: 500 },
+    { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 1080000).toISOString(), input_tokens: 182000, cache_read_tokens: 0, output_tokens: 500 },
+  ]);
+  const rEarly = evaluateAndRecordAdaptiveTtl({
+    conversationId: 'conv-early',
+    stats: analyzeTranscript(tEarly, { nowMs: t0 + 1085000 }),
+    config: loadConfig(dataDir), dataDir, nowMs: t0 + 1085000, customizationMtimeMs: t0 - 60000,
+  });
+  assert.equal(rEarly.detected, true);
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, Math.round(1080 * 0.92));
+  assert.equal(readCalibrationStore(dataDir).history.length, 1);
+
+  // 4. Calibration summary reports calibrated vs default accurately
+  const calNeon = getProfileCalibrationSummary('gemini-neon', resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)), { dataDir });
+  assert.equal(calNeon.isCalibrated, true);
+  assert.equal(calNeon.earlyEvictionCount, 1);
+  assert.equal(getProfileCalibrationSummary('gemini-carbon', resolveModelProfile('gemini-4-carbon-high', loadConfig(dataDir)), { dataDir }).isCalibrated, false);
+
+  // 5. Three warm hits near ceiling relax expiry upward
+  for (let i = 1; i <= 3; i++) {
+    const tw = path.join(tmp, `warm-${i}.jsonl`);
+    writeJsonl(tw, [
+      { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0).toISOString(), input_tokens: 100000, cache_read_tokens: 0, output_tokens: 500 },
+      { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 900000).toISOString(), input_tokens: 2200, cache_read_tokens: 100000, output_tokens: 500 },
+    ]);
+    evaluateAndRecordAdaptiveTtl({ conversationId: `conv-w-${i}`, stats: analyzeTranscript(tw, { nowMs: t0 + 905000 }), config: loadConfig(dataDir), dataDir, nowMs: t0 + 905000 });
+  }
+  assert.ok(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec > Math.round(1080 * 0.92));
+
+  // 6. One-click reset restores default expiry & clears calibrated flag
+  const resetRes = resetProfileCalibration('gemini-neon', { dataDir });
+  assert.equal(resetRes.ok, true);
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
+  assert.equal(getProfileCalibrationSummary('gemini-neon', resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)), { dataDir }).isCalibrated, false);
+});
+
+test('telemetry stats aggregation and report.mjs CLI (--json and --reset-ttl)', () => {
+  const tmp = mkTmpDir();
+  const dataDir = path.join(tmp, 'data');
+  const nowIso = new Date().toISOString();
+
+  writeJsonl(path.join(dataDir, 'telemetry.jsonl'), [
+    { ts: nowIso, model: 'gemini-4-neon-xhigh', totalContextTokens: 420000, turnWorkNetTokens: 10000, turnColdRefillTokens: 0, turnCacheReadTokens: 390000 },
+    { ts: nowIso, event: 'auto_compact_fg', conversationId: 'c1', totalContextTokens: 428000, contextPct: 84, tier: 'heavy' },
+    { ts: nowIso, event: 'auto_compact_detour', conversationId: 'c2', totalContextTokens: 328000, contextPct: 64, tier: 'moderate' },
+    { ts: nowIso, event: 'focus_compact', conversationId: 'c3', totalContextTokens: 378000, contextPct: 74, focused: true, presetId: 'task-focus' },
+    { ts: nowIso, event: 'fg_keepalive', conversationId: 'c4', totalContextTokens: 120000, contextPct: 23 },
+    { ts: nowIso, event: 'bg_keepalive_detour', conversationId: 'c6', totalContextTokens: 110000, contextPct: 21 },
+    { ts: nowIso, event: 'detour_skipped', conversationId: 'c5', reason: 'not-in-sidebar' },
+  ]);
+
+  const agg = computeTelemetryStats({ dataDir, days: 7 });
+  assert.equal(agg.turnsCount, 1);
+  assert.equal(agg.actions.autoCompactTotal, 2);
+  assert.equal(agg.actions.focusCompactCount, 1);
+  assert.equal(agg.actions.keepAliveTotal, 2);
+  assert.equal(agg.actions.bgKeepAliveDetourCount, 1);
+  assert.equal(agg.actions.detourSkippedCount, 1);
+  assert.equal(agg.savings.estimatedSavedRefillTokens, (428000 - 28000) + (328000 - 28000) + (378000 - 28000));
+  assert.equal(agg.savings.keepAliveProtectedTokens, 230000);
+
+  const hudSum = buildHudStatsSummary({ dataDir, days: 7 });
+  assert.equal(hudSum.autoCompactTotal, 2);
+  assert.equal(hudSum.modelTtlProfiles[0].id, 'gemini-neon');
+
+  const reportOut = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'report.mjs'), '--json', '--data-dir', dataDir], { encoding: 'utf8' }));
+  assert.equal(reportOut.actions.autoCompactTotal, 2);
+
+  const cliResetOut = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'report.mjs'), '--reset-ttl', 'gemini-neon', '--json', '--data-dir', dataDir], { encoding: 'utf8' }));
+  assert.equal(cliResetOut.ok, true);
+});
