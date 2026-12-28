@@ -1,6 +1,6 @@
 // HUD bar DOM view builder, stylesheet lifecycle, and ViewModel-to-DOM projection.
 
-function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, actions }) {
+function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, isBgKeepAliveOn, actions }) {
   let hostEl = null;
   let styleEl = null;
   const refs = {};
@@ -77,25 +77,12 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, actions }) {
     refs.cmpWrapEl = h('span', { class: 'cg-cmp-wrap' }, refs.compactBtn, compactCaretBtn, refs.cmpMenuEl);
 
     refs.autoBtn = h('button', {
-      type: 'button', class: 'cg-btn',
+      type: 'button', class: 'cg-btn', 'data-auto-toggle': '1', 'aria-label': '切换自动守护档位 (AUTO ON / AUTOB ON / AUTO OFF)',
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); popover.hide(); actions.onToggleAuto(); },
     }, 'AUTO');
-    popover.bind(refs.autoBtn, () => { const cur = getSnap(); return buildAutoBtnTipSpec(cur, isAutoOn(cur)); });
+    popover.bind(refs.autoBtn, () => { const cur = getSnap(); return buildAutoBtnTipSpec(cur, isAutoOn(cur), isBgKeepAliveOn(cur)); });
 
-    refs.statsContentEl = h('div', { class: 'cg-stats-content' });
-    refs.bgKeepAliveBtn = h('button', {
-      type: 'button', class: 'cg-btn', 'data-bg-keepalive': '1', 'aria-label': '非激活会话保活', 'aria-pressed': 'false',
-    }, '非激活会话保活：关');
-    refs.statsPanelEl = h('div', {
-      class: 'cg-stats-panel', hidden: true,
-      onClick: (e) => {
-        if (e.target.closest?.('[data-bg-keepalive]') !== refs.bgKeepAliveBtn) return;
-        e.stopPropagation();
-        const enabled = refs.bgKeepAliveBtn.getAttribute('aria-pressed') !== 'true';
-        setBackgroundKeepAliveState(enabled);
-        actions.onSetBackgroundKeepAlive(enabled);
-      },
-    }, refs.bgKeepAliveBtn, refs.statsContentEl);
+    refs.statsPanelEl = h('div', { class: 'cg-stats-panel', hidden: true });
 
     return markNoTranslate(h('div', { [HOST_ATTR]: '1', 'data-state': 'ok' },
       refs.toastEl,
@@ -126,12 +113,7 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, actions }) {
     return true;
   }
 
-  function setBackgroundKeepAliveState(enabled) {
-    refs.bgKeepAliveBtn.setAttribute('aria-pressed', String(enabled));
-    refs.bgKeepAliveBtn.textContent = enabled ? '非激活会话保活：开' : '非激活会话保活：关';
-  }
-
-  function applyViewModel({ snap, vm, autoOn, flashText }) {
+  function applyViewModel({ snap, vm, autoOn, bgKeepAlive, flashText }) {
     if (!hostEl) return;
     hostEl.setAttribute('data-theme', detectTheme());
     hostEl.setAttribute('data-state', vm.state);
@@ -161,14 +143,16 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, actions }) {
 
     if (vm.suggestCompact) refs.compactBtn.setAttribute('data-suggest', '1');
     else refs.compactBtn.removeAttribute('data-suggest');
-    refs.autoBtn.setAttribute('data-on', vm.hasData && autoOn ? '1' : '0');
-    refs.autoBtn.textContent = vm.hasData ? (autoOn ? 'AUTO ON' : 'AUTO OFF') : 'AUTO';
+    const autoMode = resolveAutoMode({ hasData: vm.hasData, autoOn, bgKeepAlive });
+    refs.autoBtn.setAttribute('data-on', autoMode === 'bg' ? 'bg' : (autoMode === 'on' ? '1' : '0'));
+    refs.autoBtn.setAttribute('data-auto-mode', autoMode);
+    refs.autoBtn.setAttribute('aria-pressed', autoMode === 'bg' ? 'true' : (autoMode === 'on' ? 'mixed' : 'false'));
+    refs.autoBtn.textContent = autoMode === 'bg' ? 'AUTOB ON' : (autoMode === 'on' ? 'AUTO ON' : (autoMode === 'off' ? 'AUTO OFF' : 'AUTO'));
   }
 
   return {
     refs,
     getHost: () => hostEl,
-    setBackgroundKeepAliveState,
     ensureMounted,
     applyViewModel,
     showBanner: (text) => { if (refs.bannerEl && refs.bannerTxtEl) { refs.bannerEl.hidden = false; refs.bannerTxtEl.textContent = text; } },

@@ -48,9 +48,9 @@ function createPanelController({ getRefs, popover, getSnap, getBg, onEmit, onFla
   }
 
   function renderStatsNow() {
-    const { statsContentEl } = getRefs();
-    if (!statsContentEl) return;
-    renderStatsPanel(statsContentEl, getSnap(), {
+    const { statsPanelEl } = getRefs();
+    if (!statsPanelEl) return;
+    renderStatsPanel(statsPanelEl, getSnap(), {
       onClose: closeAll,
       onResetProfile: (p, defMin) => {
         onEmit('reset_ttl_profile', { profileId: p.id });

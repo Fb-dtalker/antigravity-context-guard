@@ -14,6 +14,7 @@ let navFollowTimer = 0;
 
 const pendingEvents = [];
 const keepAliveOverrides = new Map();
+let bgKeepAliveOverride = null;
 
 function emitTelemetry(event, extra = {}) {
   pendingEvents.push(buildTelemetryEvent(event, extra, { liveCid: getConversationId(), snap: getEffectiveSnap() }));
@@ -22,6 +23,10 @@ function emitTelemetry(event, extra = {}) {
 
 function isAutoEnabled(snap) {
   return readAutoPref(snap?.conversationId ?? getConversationId(), snap?.profile?.autoEnabledByDefault !== false);
+}
+
+function isBgKeepAliveOn(snap = getEffectiveSnap()) {
+  return resolveEffectiveBgKeepAlive(snap, bgKeepAliveOverride, Date.now());
 }
 
 function getEffectiveSnap() {
@@ -99,10 +104,10 @@ const view = createHudView({
   getVm: () => latestVm,
   getBg: () => getEffectiveBg(),
   isAutoOn: isAutoEnabled,
+  isBgKeepAliveOn,
   actions: {
     onDismissToast: () => panels.dismissToast(),
     onTogglePanel: (name, opts) => panels.toggle(name, opts),
-    onSetBackgroundKeepAlive: (enabled) => emitTelemetry('set_background_keepalive', { enabled }),
     onToggleKeepAlive: () => {
       const snap = getEffectiveSnap();
       const cid = String(snap?.conversationId || '').trim();
@@ -118,11 +123,18 @@ const view = createHudView({
     },
     onToggleAuto: () => {
       const cid = getConversationId();
-      if (!cid) { flashStatus('发起首轮对话后可切换自动守护', 2800); return; }
-      const next = !isAutoEnabled(getEffectiveSnap());
-      writeAutoPref(cid, next);
-      if (!next) autoRunner.clearGrace();
-      render();
+      const snap = getEffectiveSnap();
+      const curBg = isBgKeepAliveOn(snap);
+      const next = getNextAutoTransition({ hasCid: Boolean(cid), autoOn: isAutoEnabled(snap), bgKeepAlive: curBg });
+      if (cid && next.nextAutoOn !== null) {
+        writeAutoPref(cid, next.nextAutoOn);
+        if (!next.nextAutoOn) autoRunner.clearGrace();
+      }
+      if (next.nextBgKeepAlive !== curBg) {
+        bgKeepAliveOverride = { enabled: next.nextBgKeepAlive, expiresAt: Date.now() + 8000 };
+        emitTelemetry('set_background_keepalive', { enabled: next.nextBgKeepAlive });
+      }
+      flashStatus(next.flash, 2800);
     },
   },
 });
@@ -130,31 +142,23 @@ const view = createHudView({
 function render() {
   if (destroyed) return;
   const liveCid = getConversationId();
-  if (!view.ensureMounted()) {
-    popover.hide();
-    panels.closeAll();
-    autoRunner.clearGrace(); lastRenderedCid = liveCid;
-    return;
-  }
+  if (!view.ensureMounted()) { popover.hide(); panels.closeAll(); autoRunner.clearGrace(); lastRenderedCid = liveCid; return; }
   const nowMs = Date.now();
   const streaming = isSessionStreaming();
   if (liveCid !== lastRenderedCid) {
-    autoRunner.clearGrace();
-    panels.closeAll();
-    popover.hide();
-    statusFlashText = '';
-    statusFlashUntil = 0;
-    lastRenderedCid = liveCid;
+    autoRunner.clearGrace(); panels.closeAll(); popover.hide();
+    statusFlashText = ''; statusFlashUntil = 0; lastRenderedCid = liveCid;
   }
 
   const snap = resolveEffectiveSnapshot(latestSnap, liveCid);
   const autoOn = isAutoEnabled(snap);
+  const bgKeepAlive = isBgKeepAliveOn(snap);
   const keepAliveSkipped = resolveEffectiveKeepAliveSkipped(snap, keepAliveOverrides.get(snap?.conversationId), nowMs);
   panels.syncBgAndToast(snap, nowMs);
 
   const vm = computeHudViewModel(snap, { nowMs, lastSnapshotReceivedAt, streaming, autoOn, version: HUD_VERSION, keepAliveSkipped });
   latestVm = vm;
-  view.applyViewModel({ snap, vm, autoOn, flashText: statusFlashUntil > nowMs ? statusFlashText : '' });
+  view.applyViewModel({ snap, vm, autoOn, bgKeepAlive, flashText: statusFlashUntil > nowMs ? statusFlashText : '' });
   popover.refresh();
   autoRunner.tick({ snap, vm, nowMs, streaming, autoOn });
 }
@@ -224,12 +228,12 @@ const api = {
   update(snapshot) {
     const inc = snapshot || null;
     const live = getConversationId();
-    reconcileKeepAliveOverrides(keepAliveOverrides, inc, Date.now());
-    latestSnap = (inc && String(inc.conversationId || '').trim() !== live)
-      ? resolveEffectiveSnapshot(inc, live) : inc;
-    lastSnapshotReceivedAt = Date.now();
+    const nowMs = Date.now();
+    reconcileKeepAliveOverrides(keepAliveOverrides, inc, nowMs);
+    bgKeepAliveOverride = reconcileBgKeepAliveOverride(bgKeepAliveOverride, inc, nowMs);
+    latestSnap = (inc && String(inc.conversationId || '').trim() !== live) ? resolveEffectiveSnapshot(inc, live) : inc;
+    lastSnapshotReceivedAt = nowMs;
     render();
-    if (view.refs.bgKeepAliveBtn) view.setBackgroundKeepAliveState(inc?.backgroundKeepAliveEnabled === true);
     if (panels.isStatsOpen()) panels.renderStatsNow();
   },
   destroy() {

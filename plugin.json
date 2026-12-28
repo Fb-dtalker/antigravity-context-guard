@@ -1,6 +1,6 @@
 {
   "name": "context-guard",
   "displayName": "Context Guard · 缓存与预算守卫",
-  "version": "2.7.0",
+  "version": "2.7.1",
   "description": "Antigravity 缓存与预算守卫。前台静默保活，非激活会话保活默认关闭，可在 HUD 切换。后台空闲压缩使用原生回环 HTTP，核对检查点与空闲终态。"
 }

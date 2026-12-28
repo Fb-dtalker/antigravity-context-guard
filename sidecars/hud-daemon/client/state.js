@@ -86,6 +86,33 @@ export function filterBgSummaryWithOverrides(bg, overrides, nowMs = Date.now()) 
   };
 }
 
+export function resolveEffectiveBgKeepAlive(snap, override = null, nowMs = Date.now()) {
+  if (override && nowMs < (Number(override.expiresAt) || 0)) return Boolean(override.enabled);
+  return snap?.backgroundKeepAliveEnabled === true;
+}
+
+export function reconcileBgKeepAliveOverride(override, snap, nowMs = Date.now()) {
+  if (!override) return null;
+  if (nowMs >= (Number(override.expiresAt) || 0) || snap?.backgroundKeepAliveEnabled === Boolean(override.enabled)) return null;
+  return override;
+}
+
+export function resolveAutoMode({ hasData = true, autoOn = true, bgKeepAlive = false } = {}) {
+  if (!hasData) return bgKeepAlive ? 'bg' : 'idle';
+  if (!autoOn) return 'off';
+  return bgKeepAlive ? 'bg' : 'on';
+}
+
+export function getNextAutoTransition({ hasCid = true, autoOn = true, bgKeepAlive = false } = {}) {
+  if (!hasCid) {
+    const nextBg = !bgKeepAlive;
+    return { nextAutoOn: null, nextBgKeepAlive: nextBg, mode: nextBg ? 'bg' : 'idle', flash: nextBg ? '✓ 已开启非激活会话保活 (AUTOB)' : '✓ 已关闭非激活会话保活' };
+  }
+  if (autoOn && !bgKeepAlive) return { nextAutoOn: true, nextBgKeepAlive: true, mode: 'bg', flash: '✓ 已开启非激活会话保活 (AUTOB)' };
+  if (autoOn && bgKeepAlive) return { nextAutoOn: false, nextBgKeepAlive: false, mode: 'off', flash: '已暂停自动守护' };
+  return { nextAutoOn: true, nextBgKeepAlive: false, mode: 'on', flash: '✓ AUTO ON（仅前台保活）' };
+}
+
 export function resolveEffectiveSnapshot(snap, liveCid) {
   const curCid = String(liveCid || '').trim();
   if (!snap) return curCid ? { hasData: false, conversationId: curCid, isSyncing: true } : null;

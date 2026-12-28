@@ -2,9 +2,9 @@
 
 [简体中文](README.md) | English
 
-**v2.7.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
+**v2.7.1** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
 
-**Foreground keep-alive remains available. Inactive-session keep-alive starts off.** Open the seven-day report on the right of the HUD and select **非激活会话保活：关** to turn it on. Select it again to turn it off. The setting persists across windows. Per-conversation AUTO and the current-cycle skip still apply.
+**Foreground keep-alive remains available. Inactive-session keep-alive starts off.** Click the rightmost HUD button to cycle directly through three modes: **`AUTO ON`** (default: foreground keep-alive + background auto-compact) → **`AUTOB ON`** (also enables zero-switch inactive-session keep-alive globally) → **`AUTO OFF`** (pauses auto-guard for the current session). The background keep-alive setting persists across windows, and per-cycle skip still applies.
 
 Background compaction runs independently. With AUTO enabled, eligible idle sessions receive a structured `/compact` through the host's loopback HTTP service. No sidebar clicks or window switches are needed. Both actions can consume model tokens.
 
