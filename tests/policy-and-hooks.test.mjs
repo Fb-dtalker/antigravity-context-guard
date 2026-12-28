@@ -132,7 +132,7 @@ test('analyzeTranscript handles keepalive, cold-refill exclusion, cross-model gu
   assert.ok(afterCmp.totalContextTokens >= 20000 && afterCmp.totalContextTokens <= 40000);
 });
 
-test('PreInvocation hooks, command-guard, config v4->v7 migration, and CLI hook scripts', () => {
+test('PreInvocation hooks, command-guard, config v4->v8 migration, and CLI hook scripts', () => {
   const tmp = mkTmpDir();
   const dataDir = path.join(tmp, 'data');
   const artDir = path.join(tmp, 'art');
@@ -146,6 +146,7 @@ test('PreInvocation hooks, command-guard, config v4->v7 migration, and CLI hook 
     { step_index: 2, type: 'USER_INPUT', content: '短追问', created_at: new Date(now).toISOString() },
     { step_index: 3, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(now + 2000).toISOString(), input_tokens: 304000, cache_read_tokens: 0, output_tokens: 1200 },
   ]);
+  assert.deepEqual(handlePreInvocation({ conversationId: 'conv-cold', invocationNum: 0, transcriptPath: tCold, artifactDirectoryPath: artDir, lastUserInput: '回来继续' }, { nowMs: now + 9000000, dataDir }), {});
   assert.deepEqual(handlePreInvocation({ conversationId: 'conv-cold', invocationNum: 1, transcriptPath: tCold, artifactDirectoryPath: artDir, lastUserInput: '短追问' }, { nowMs: now + 3000, dataDir }), {});
   assert.deepEqual(handlePreInvocation({ conversationId: 'conv-cold', invocationNum: 0, transcriptPath: tCold, artifactDirectoryPath: artDir, lastUserInput: '[cache-keepalive] ok' }, { nowMs: now + 9000000, dataDir }), {});
 
@@ -187,11 +188,12 @@ test('PreInvocation hooks, command-guard, config v4->v7 migration, and CLI hook 
   assert.equal(evaluateCommandForBloat('git log -n 5 -p', { cwd: tmp, config: DEFAULT_CONFIG.logBloatGuard }).action, 'allow');
   assert.equal(evaluateCommandForBloat('dir /s C:\\Workspace', { cwd: tmp, config: DEFAULT_CONFIG.logBloatGuard }).action, 'deny');
 
-  // Config v4 -> v7 migration
+  // Config v4 -> v8 migration
   const migDir = path.join(tmp, 'mig');
   fs.mkdirSync(migDir, { recursive: true });
   fs.writeFileSync(path.join(migDir, 'config.json'), JSON.stringify({
     version: 4,
+    coldRefillGuard: { enabled: true, minContextTokens: 100000 },
     highWaterGuard: { enabled: true, contextRatioThreshold: 0.80, minContextTokens: 380000 },
     backgroundKeeper: { enabled: true, rescueHeavyWithOnePing: true },
     hud: { compactInstruction: '保留当前目标、硬约束、已修改文件路径与验证状态、下一步待办；丢弃冗长日志与已废弃试错。' },
@@ -200,6 +202,7 @@ test('PreInvocation hooks, command-guard, config v4->v7 migration, and CLI hook 
   ensureConfigSeeded(migDir);
   const migrated = loadConfig(migDir);
   assert.equal(migrated.version, CONFIG_SCHEMA_VERSION);
+  assert.equal(migrated.coldRefillGuard.enabled, false);
   assert.equal(migrated.hud.compactInstruction, '');
   assert.equal(migrated.highWaterGuard.contextRatioThreshold, 0.75);
   assert.equal(migrated.highWaterGuard.minContextTokens, 350000);

@@ -2,7 +2,7 @@
 
 简体中文 | [English](README_EN.md)
 
-**v2.5.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% 本地回环 · 零外网** · **MIT License**
+**v2.5.1** · **Zero Dependencies (Node.js ≥ 22)** · **100% 本地回环 · 零外网** · **MIT License**
 
 > **Google Antigravity 无人值守上下文缓存与 Token 预算守卫插件。**  
 > 你不用盯着上下文进度条，也不用记得切来切去手动 `/compact`——只要你离开一会儿，**重上下文自动趁热压轻，轻上下文自动静默保活，切走的后台会话同样自动守护。**
@@ -188,7 +188,7 @@ npm test
 
 ### 持久化配置参数
 
-配置文件路径：`~/.gemini/antigravity/plugin_data/context-guard/config.json`（schema `v7`，版本升级时自动无损迁移并完整保留已校准的实测 TTL）。
+配置文件路径：`~/.gemini/antigravity/plugin_data/context-guard/config.json`（schema `v8`，版本升级时自动无损迁移并完整保留已校准的实测 TTL）。
 
 | 配置节 | 关键参数 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |

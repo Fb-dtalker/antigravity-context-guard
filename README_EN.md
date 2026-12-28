@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-**v2.5.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
+**v2.5.1** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
 
 > **Unattended context-cache & token-budget guard plugin for Google Antigravity.**  
 > Stop babysitting context meters or switching tabs to manually run `/compact`. Whenever you step away, **heavy sessions compact automatically while the prompt cache is still hot, light sessions stay warm silently, and background sessions are guarded automatically too.**
@@ -163,7 +163,7 @@ pwsh -File .\uninstall.ps1
 
 ## 6. Configuration & Commands
 
-Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json` (schema `v7`, auto-migrates on upgrades while preserving calibrated TTLs).
+Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json` (schema `v8`, auto-migrates on upgrades while preserving calibrated TTLs).
 
 | Section | Key Parameters | Defaults | Purpose |
 | :--- | :--- | :--- | :--- |
