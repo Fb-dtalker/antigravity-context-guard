@@ -34,18 +34,24 @@ In one tool-heavy desktop test, total input (uncached input plus cache reads) fe
 
 ## HUD & Interactive UI Showcase
 
-### Four Operating States at a Glance
+### Four Operating States & Direct 3-Mode `AUTO` Switch
 
 ![Four HUD Operating States](docs/assets/hud-states.png)
 
-- **Quiet Hover Discipline**: Hovering the `CTX` progress bar or hit rate never spams popups; **only hovering the expiry countdown** opens the Top-Layer `popover="hint"` glassmorphic status card (auto-adapts to dark/light themes, dismisses on `Esc`).
-- **Post-compaction estimate** — The next normal turn replaces the estimate with measured input.
+| Mode | Color | Behavior (click rightmost HUD button to cycle) |
+| :--- | :--- | :--- |
+| **`AUTO ON`** *(default)* | Green | Auto-guard active: foreground `<40%` keep-alive + zero-switch background `≥40% / ≥70%` auto-compact; **inactive-session keep-alive off** |
+| **`AUTOB ON`** | Blue highlight | Everything in `AUTO ON` **plus zero-switch inactive-session keep-alive** (persists globally across windows; New Task page toggles `AUTO ↔ AUTOB ON` directly) |
+| **`AUTO OFF`** | Muted | Pauses auto-guard for the current session and turns off inactive-session keep-alive |
+
+- **Quiet Hover Discipline**: Hovering the `CTX` progress bar or hit rate never spams popups; **hovering the countdown or `AUTO` button** opens the Top-Layer `popover="hint"` glassmorphic status card (auto-adapts to dark/light themes, dismisses on `Esc`).
+- **Post-compaction estimate**: The next normal turn replaces the estimate with measured input.
 
 ### Always-Visible 7-Day Savings Pill & One-Click TTL Reset Panel
 
 ![7-Day Savings Report and Adaptive TTL Calibration Panel](docs/assets/hud-stats-panel.png)
 
-- The right-hand **`📊 省 xx`** pill constantly surfaces estimated cold-refill tokens saved over the past 7 days.
+- The right-hand **`📊 估省 xx`** pill constantly surfaces estimated cold-refill tokens saved over the past 7 days.
 - Clicking it (or the countdown) opens the 7-day hit-rate summary, current-turn net spend, and per-model TTL list with one-click reset back to default profiles.
 
 ### Background Multi-Session Guard & Focused `/compact ▾` Menu
@@ -60,6 +66,7 @@ In one tool-heavy desktop test, total input (uncached input plus cache reads) fe
 Run `node ~/.gemini/config/plugins/context-guard/scripts/report.mjs` anytime for a local quantitative breakdown (supports `--all`, `--days 30`, `--json`, and `--reset-ttl <profileId|all>`):
 
 Verified native actions are counted separately from historical window switches.
+
 ---
 
 ## Quick Install (30 Seconds)
@@ -119,7 +126,7 @@ Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json`
 | :--- | :--- | :--- | :--- |
 | `idleAutoCompact` | `heavyRatio` / `heavyIdleSec` | `0.70` / `300s` (5m) | Heavy context idle auto bare `/compact` |
 | `idleAutoCompact` | `moderateRatio` / `moderateIdleSec` | `0.40` / `600s` (10m) | Moderate context idle auto bare `/compact` |
-| `backgroundKeeper` | `keepAliveUnder40` | `false` | Enable inactive-session keep-alive in the HUD |
+| `backgroundKeeper` | `keepAliveUnder40` | `false` | Maps to **`AUTOB ON`** in the HUD; toggles zero-switch inactive-session keep-alive |
 | `idleAutoCompact` | `backgroundDetourEnabled` | `false` | Legacy window switching disabled |
 | `backgroundKeeper` | `useAgentApiKeepAlive` | `false` | No CLI fallback |
 | `backgroundKeeper` | `rescueHeavyWithOnePing` | `false` | Strictly disables keep-alive pings on `≥40%` sessions |

@@ -34,18 +34,24 @@
 
 ## 界面与交互效果一览
 
-### 1. 四种典型状态条：文案直白清晰，一眼看懂下一步会发生什么
+### 1. 四种典型状态条 & 右侧 `AUTO` 三档一键开关
 
 ![四种典型运行状态一览](docs/assets/hud-states.png)
 
-- **精准悬停不打扰**：划过 `CTX` 进度条与命中率绝不乱弹浮层；**仅悬停在倒计时上**才弹出深空磨砂玻璃状态卡（基于原生 Top-Layer `popover="hint"`，自适应深浅主题，按 `Esc` 随时收起）。
-- **压后估算**。下一次正常生成后，HUD 按实测输入刷新占用。
+| 按钮档位 | 外观 | 实际行为（点击最右侧按钮循环切换） |
+| :--- | :--- | :--- |
+| **`AUTO ON`** *(默认)* | 绿色 | 自动守护开启：前台 `<40%` 保活 + 前后台 `≥40% / ≥70%` 零切屏自动压缩；**非激活后台会话不保活** |
+| **`AUTOB ON`** | 亮蓝高亮 | 在 `AUTO ON` 基础上**同时开启非激活后台会话零切屏保活**（持久化写入配置、跨窗口同步；新建空白页可直接点 `AUTO ↔ AUTOB ON`） |
+| **`AUTO OFF`** | 灰暗 | 暂停当前会话自动守护，并同步关闭非激活后台保活 |
+
+- **精准悬停不打扰**：划过 `CTX` 进度条与命中率绝不乱弹浮层；**悬停在倒计时或 `AUTO` 按钮上**弹出深空磨砂玻璃状态卡（基于原生 Top-Layer `popover="hint"`，自适应深浅主题，按 `Esc` 随时收起）。
+- **压后估算**：下一次正常生成后，HUD 按实测输入刷新占用。
 
 ### 2. 常驻 7 天省钱战报 & 各模型实测 TTL 一键校准管理
 
 ![近 7 天缓存战报与校准管理面板](docs/assets/hud-stats-panel.png)
 
-- HUD 右侧常驻 **`📊 省 xx`** 按钮，一眼看到近 7 天估算省下的冷重灌量。
+- HUD 右侧常驻 **`📊 估省 xx`** 按钮，一眼看到近 7 天估算省下的冷重灌量。
 - 点击按钮（或点击倒计时）展开完整战报与各模型实测失效时间线，若某模型偶发异常收紧，直接点 **`恢复默认`** 一键复位。
 
 ### 3. 多会话后台守护列表 & 聚焦 `/compact ▾` 模板菜单
@@ -60,6 +66,7 @@
 随时在终端运行 `node ~/.gemini/config/plugins/context-guard/scripts/report.mjs`，查看本地用量、估算和校准记录。
 
 已核验的原生操作与历史闪切记录分开计数。
+
 ---
 
 ## 30 秒快速安装
@@ -137,7 +144,7 @@ npm test
 | :--- | :--- | :--- | :--- |
 | `idleAutoCompact` | `heavyRatio` / `heavyIdleSec` | `0.70` / `300s` (5m) | 重上下文空闲自动趁热裸 `/compact` |
 | `idleAutoCompact` | `moderateRatio` / `moderateIdleSec` | `0.40` / `600s` (10m) | 中上下文空闲自动趁热裸 `/compact` |
-| `backgroundKeeper` | `keepAliveUnder40` | `false` | 通过 HUD 控制非激活会话保活 |
+| `backgroundKeeper` | `keepAliveUnder40` | `false` | 对应 HUD **`AUTOB ON`** 档位，控制是否对非激活后台 `<40%` 会话保活 |
 | `idleAutoCompact` | `backgroundDetourEnabled` | `false` | 已停用旧切窗路径 |
 | `backgroundKeeper` | `useAgentApiKeepAlive` | `false` | 不回退至 CLI |
 | `backgroundKeeper` | `rescueHeavyWithOnePing` | `false` | 严格关闭 `≥40%` 重会话保活（仅允许压轻） |
