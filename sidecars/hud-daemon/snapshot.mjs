@@ -3,6 +3,7 @@ import { isUuid } from '../../lib/core/format.mjs';
 import { resolveTierCompactIdleSec, isKeepAliveSkippedForEpoch } from '../../lib/domain/policy.mjs';
 import { analyzeTranscript } from '../../lib/domain/transcript.mjs';
 import { loadConfig, resolveModelProfile, getPluginDataDir } from '../../lib/infra/config.mjs';
+import { nativeReservation } from '../../lib/infra/native-ledger.mjs';
 import { getTranscriptPath, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
 import {
   evaluateAndRecordAdaptiveTtl,
@@ -14,25 +15,21 @@ import { logLine } from './runtime.mjs';
 export function buildConversationSnapshot(
   conversationId,
   config,
-  { nowMs = Date.now(), bgSummary = null, detourCompactTarget = null, statsSummary = null, keepAliveSkips = null, dataDir = getPluginDataDir() } = {},
+  { nowMs = Date.now(), bgSummary = null, statsSummary = null, keepAliveSkips = null, dataDir = getPluginDataDir() } = {},
 ) {
-  const idleCfg = config?.idleAutoCompact || {};
-  const detourMeta = {
-    backgroundDetourEnabled: idleCfg.backgroundDetourEnabled !== false,
-    globalIdleBeforeDetourSec: Number(idleCfg.globalIdleBeforeDetourSec) || 60,
-    detourGraceSeconds: Number(idleCfg.detourGraceSeconds) || 5,
-    detourCompactTarget,
+  const shared = {
+    backgroundKeepAliveEnabled: config?.backgroundKeeper?.keepAliveUnder40 === true,
     bgSummary,
     statsSummary,
     focusCompactPresets: Array.isArray(config?.hud?.focusCompactPresets) ? config.hud.focusCompactPresets : [],
   };
 
   if (!isUuid(conversationId)) {
-    return { hasData: false, conversationId: conversationId || '', ...detourMeta };
+    return { hasData: false, conversationId: conversationId || '', ...shared };
   }
   const stats = analyzeTranscript(getTranscriptPath(conversationId), { nowMs, maxBytes: 256 * 1024 });
   if (!stats.exists || stats.lastPlannerStepIndex < 0) {
-    return { hasData: false, conversationId, ...detourMeta };
+    return { hasData: false, conversationId, ...shared };
   }
 
   let effectiveConfig = config;
@@ -58,6 +55,7 @@ export function buildConversationSnapshot(
 
   return {
     hasData: true,
+    nativeActionPending: nativeReservation({ dataDir, conversationId, lastPlannerStepIndex: stats.lastPlannerStepIndex }).exists(),
     conversationId,
     model: stats.model,
     profile: {
@@ -79,6 +77,7 @@ export function buildConversationSnapshot(
     turnColdRefillTokens: stats.turnColdRefillTokens || 0,
     turnNetTokenBudget: Number(effectiveConfig.softTokenBudget?.turnNetTokenBudget) || 400_000,
     isPostCompactEstimate: Boolean(stats.isPostCompactEstimate),
+    checkpointUsage: stats.checkpointUsage,
     lastCompactedAtMs: stats.lastCompactedAtMs,
     lastPlannerAtMs: stats.lastPlannerAtMs,
     idleSec: stats.idleSec,
@@ -95,6 +94,6 @@ export function buildConversationSnapshot(
     autoCompactGraceSeconds: Number(effectiveConfig.hud?.autoCompactGraceSeconds) || 10,
     userTypingCooldownSeconds: Number(effectiveConfig.hud?.userTypingCooldownSeconds) || 30,
     earlyEvictionNotice,
-    ...detourMeta,
+    ...shared,
   };
 }

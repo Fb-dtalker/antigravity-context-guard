@@ -5,7 +5,7 @@ import path from 'node:path';
 
 const EXCLUDED_SCHEME_RE = /^(?:devtools|data|about|chrome|chrome-extension|blob|plugin):/i;
 const EXCLUDED_ROUTE_RE = /\/(?:launchpad(?:\.html)?|settings-standalone|terminal-standalone|artifact)(?:[/?#]|$)/i;
-const LOCALHOST_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i;
+const LOCALHOST_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[/?#]|$)/i;
 
 export function getDevToolsPortFilePath() {
   if (process.platform === 'darwin') {
@@ -48,10 +48,17 @@ export function isEligibleAntigravityPage(target) {
 }
 
 export async function listEligiblePages(port) {
-  const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) });
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return [];
+  const res = await fetch(`http://127.0.0.1:${port}/json/list`, { redirect: 'error', signal: AbortSignal.timeout(2000) });
   if (!res.ok) return [];
   const targets = await res.json();
-  return Array.isArray(targets) ? targets.filter(isEligibleAntigravityPage) : [];
+  const pages = Array.isArray(targets) ? targets.filter(isEligibleAntigravityPage) : [];
+  for (const page of pages) {
+    const ws = new URL(page.webSocketDebuggerUrl);
+    if (ws.protocol !== 'ws:' || ws.username || ws.password || Number(ws.port) !== port ||
+        !['127.0.0.1', 'localhost', '[::1]'].includes(ws.hostname)) throw Error('Unexpected debugger endpoint');
+  }
+  return pages;
 }
 
 export class MinimalCdpClient {

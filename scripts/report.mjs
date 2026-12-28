@@ -28,7 +28,7 @@ function printHumanReport(st, days) {
   console.log('');
   console.log('--- 自动与手动守护动作 ---');
   console.log(
-    `自动压缩: ${st.actions.autoCompactTotal} 次 (前台 ${st.actions.autoCompactFgCount} / 后台闪切 ${st.actions.autoCompactDetourCount}) | ` +
+    `自动压缩: ${st.actions.autoCompactTotal} 次 (前台 ${st.actions.autoCompactFgCount} / 后台原生 ${st.actions.autoCompactNativeCount} / 后台闪切 ${st.actions.autoCompactDetourCount}) | ` +
     `手动/聚焦压缩: ${st.actions.manualCompactCount + st.actions.focusCompactCount} 次 (其中聚焦 ${st.actions.focusCompactCount}) | 取消: ${st.actions.compactCancelledCount}`,
   );
   console.log(
@@ -36,7 +36,7 @@ function printHumanReport(st, days) {
     `绕道跳过/失败: ${st.actions.detourSkippedCount}/${st.actions.detourFailedCount}`,
   );
   console.log(
-    `保守估算省下冷重灌: ${formatK(st.savings.estimatedSavedRefillTokens)} tokens | 保活护航上下文: ${formatK(st.savings.keepAliveProtectedTokens)} tokens`,
+    `非原生压缩估算省下冷重灌: ${formatK(st.savings.estimatedSavedRefillTokens)} tokens | 保活护航上下文: ${formatK(st.savings.keepAliveProtectedTokens)} tokens`,
   );
   console.log(
     `早冷失校准触发: ${st.actions.earlyEvictionCount} 次 | 短间隔前缀变动过滤: ${st.actions.prefixInvalidationCount} 次`,

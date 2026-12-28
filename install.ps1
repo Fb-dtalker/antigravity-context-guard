@@ -11,6 +11,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $SourceRoot = $PSScriptRoot
+$deploymentStarted = Get-Date
 
 Push-Location $SourceRoot
 try {
@@ -41,7 +42,7 @@ foreach ($d in @($TargetRoot, (Join-Path $TargetRoot 'rules'), $DataRoot)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
-foreach ($f in @('plugin.json', 'package.json', 'hooks.json', 'README.md', 'rules\AGENTS.md')) {
+foreach ($f in @('package.json', 'hooks.json', 'README.md', 'rules\AGENTS.md')) {
     Copy-Item -Force (Join-Path $SourceRoot $f) (Join-Path $TargetRoot $f)
 }
 
@@ -55,13 +56,16 @@ $cfgModUrl = ([System.Uri](Join-Path $TargetRoot 'lib\infra\config.mjs')).Absolu
 node --input-type=module -e "import { ensureConfigSeeded } from '$cfgModUrl'; console.log('Config ready:', ensureConfigSeeded());"
 if ($LASTEXITCODE -ne 0) { throw 'Config seeding/migration failed.' }
 
+# Publish the version marker last. A running daemon polls it for hot upgrades.
+Copy-Item -Force (Join-Path $SourceRoot 'plugin.json') (Join-Path $TargetRoot 'plugin.json')
+
 # Gracefully signal an already-running old hud-daemon so the host sidecar supervisor reloads the new version
 $pidFile = Join-Path $DataRoot 'hud-daemon.pid'
 if (Test-Path $pidFile) {
     $oldPid = 0
     if ([int]::TryParse((Get-Content $pidFile -Raw -ErrorAction SilentlyContinue).Trim(), [ref]$oldPid) -and $oldPid -gt 0) {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $oldPid" -ErrorAction SilentlyContinue
-        if ($proc -and $proc.CommandLine -match 'context-guard.*hud-daemon') {
+        if ($proc -and $proc.CommandLine -match 'context-guard.*hud-daemon' -and $proc.CreationDate -lt $deploymentStarted) {
             Stop-Process -Id $oldPid -ErrorAction SilentlyContinue
             Write-Host "Stopped previous HUD daemon (pid=$oldPid) for sidecar reload."
         }

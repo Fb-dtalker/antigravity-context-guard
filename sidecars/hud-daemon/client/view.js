@@ -82,7 +82,20 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, actions }) {
     }, 'AUTO');
     popover.bind(refs.autoBtn, () => { const cur = getSnap(); return buildAutoBtnTipSpec(cur, isAutoOn(cur)); });
 
-    refs.statsPanelEl = h('div', { class: 'cg-stats-panel', hidden: true });
+    refs.statsContentEl = h('div', { class: 'cg-stats-content' });
+    refs.bgKeepAliveBtn = h('button', {
+      type: 'button', class: 'cg-btn', 'data-bg-keepalive': '1', 'aria-label': '非激活会话保活', 'aria-pressed': 'false',
+    }, '非激活会话保活：关');
+    refs.statsPanelEl = h('div', {
+      class: 'cg-stats-panel', hidden: true,
+      onClick: (e) => {
+        if (e.target.closest?.('[data-bg-keepalive]') !== refs.bgKeepAliveBtn) return;
+        e.stopPropagation();
+        const enabled = refs.bgKeepAliveBtn.getAttribute('aria-pressed') !== 'true';
+        setBackgroundKeepAliveState(enabled);
+        actions.onSetBackgroundKeepAlive(enabled);
+      },
+    }, refs.bgKeepAliveBtn, refs.statsContentEl);
 
     return markNoTranslate(h('div', { [HOST_ATTR]: '1', 'data-state': 'ok' },
       refs.toastEl,
@@ -113,13 +126,18 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, actions }) {
     return true;
   }
 
+  function setBackgroundKeepAliveState(enabled) {
+    refs.bgKeepAliveBtn.setAttribute('aria-pressed', String(enabled));
+    refs.bgKeepAliveBtn.textContent = enabled ? '非激活会话保活：开' : '非激活会话保活：关';
+  }
+
   function applyViewModel({ snap, vm, autoOn, flashText }) {
     if (!hostEl) return;
     hostEl.setAttribute('data-theme', detectTheme());
     hostEl.setAttribute('data-state', vm.state);
 
     const savedTok = Number(snap?.statsSummary?.estimatedSavedRefillTokens) || 0;
-    refs.statsBtn.textContent = savedTok > 0 ? `📊 省 ${formatK(savedTok)}` : '📊 战报';
+    refs.statsBtn.textContent = savedTok > 0 ? `📊 估省 ${formatK(savedTok)}` : '📊 战报';
 
     refs.ctxTxtEl.textContent = vm.ctxLabel;
     refs.fillEl.style.width = `${vm.fillPct}%`;
@@ -150,6 +168,7 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, actions }) {
   return {
     refs,
     getHost: () => hostEl,
+    setBackgroundKeepAliveState,
     ensureMounted,
     applyViewModel,
     showBanner: (text) => { if (refs.bannerEl && refs.bannerTxtEl) { refs.bannerEl.hidden = false; refs.bannerTxtEl.textContent = text; } },

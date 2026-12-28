@@ -1,38 +1,42 @@
-// Processes drained frontend HUD telemetry & control commands (skip keepalive, reset TTL, cooldowns).
+// Processes drained frontend HUD telemetry & control commands (keepalive preferences and TTL reset).
 import { isUuid } from '../../lib/core/format.mjs';
 import { appendJsonlCapped } from '../../lib/core/fs-store.mjs';
-import { getTelemetryPath } from '../../lib/infra/config.mjs';
+import { getTelemetryPath, setBackgroundKeepAlive } from '../../lib/infra/config.mjs';
 import { saveKeepAliveSkip } from '../../lib/infra/brain-store.mjs';
 import { resetProfileCalibration } from '../../lib/infra/calibration-store.mjs';
 import { logLine } from './runtime.mjs';
 
 export const ALLOWED_HUD_EVENTS = new Set([
   'auto_compact_fg',
-  'auto_compact_detour',
   'fg_keepalive',
-  'bg_keepalive_detour',
   'manual_compact',
   'focus_compact',
   'compact_cancelled',
-  'detour_failed',
-  'detour_skipped',
   'reset_ttl_profile',
   'set_keepalive_skip',
+  'set_background_keepalive',
 ]);
 
 export function recordHudFrontendEvents(
   events,
-  cfg,
-  { dataDir, detourCooldownUntil, onStatsDirty, onKeepAliveSkipUpdated },
+  _cfg,
+  { dataDir, onStatsDirty, onKeepAliveSkipUpdated },
 ) {
   if (!Array.isArray(events) || events.length === 0) return;
-  const cooldownSec = Math.max(30, Number(cfg?.idleAutoCompact?.detourFailureCooldownSec) || 300);
   let recorded = 0;
 
   for (const ev of events) {
     const name = String(ev?.event || '');
     if (!ALLOWED_HUD_EVENTS.has(name)) continue;
     const nowMs = Date.now();
+
+    if (name === 'set_background_keepalive') {
+      if (typeof ev.enabled === 'boolean') {
+        const saved = setBackgroundKeepAlive(dataDir, ev.enabled);
+        logLine(`HUD set_background_keepalive enabled=${ev.enabled} saved=${saved}`, dataDir);
+      }
+      continue;
+    }
 
     if (name === 'reset_ttl_profile') {
       const pid = String(ev.profileId || '').trim();
@@ -79,14 +83,6 @@ export function recordHudFrontendEvents(
       (row.presetId ? ` preset=${row.presetId}` : ''),
       dataDir,
     );
-
-    if ((name === 'detour_failed' || name === 'detour_skipped') && cid) {
-      const effCd = row.reason === 'user-interrupted' ? Math.min(60, cooldownSec) : cooldownSec;
-      detourCooldownUntil.set(cid, nowMs + effCd * 1000);
-      if (row.epochKey) detourCooldownUntil.set(row.epochKey, nowMs + effCd * 1000);
-    } else if ((name === 'auto_compact_detour' || name === 'bg_keepalive_detour') && cid) {
-      detourCooldownUntil.delete(cid);
-    }
   }
 
   if (recorded > 0) onStatsDirty?.();

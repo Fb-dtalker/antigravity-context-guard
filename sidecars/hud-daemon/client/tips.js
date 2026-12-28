@@ -13,11 +13,16 @@ function buildMainStatusTipSpec(snap, vm) {
   const profile = snap.profile || {};
   const cal = profile.calibration || null;
   const st = snap.statsSummary || null;
+  const isPostCompact = Boolean(snap.isPostCompactEstimate);
   const rows = [
     { k: '缓存状态', v: vm.cacheStatusText, tone: vm.cacheStatusTone },
     { k: '下一步自动', v: vm.nextActionText, tone: vm.nextActionTone },
-    { k: '当前上下文', v: `${snap.isPostCompactEstimate ? '约 ' : ''}${formatK(vm.total)} / ${formatK(vm.cap)} (${(vm.ratio * 100).toFixed(1)}%)`, tone: vm.fillTier || 'ok' },
+    { k: isPostCompact ? '压后估算' : '当前上下文', v: `${isPostCompact ? '约 ' : ''}${formatK(vm.total)} / ${formatK(vm.cap)} (${(vm.ratio * 100).toFixed(1)}%)`, tone: vm.fillTier || 'ok' },
   ];
+  if (isPostCompact) {
+    const cacheRead = snap.checkpointUsage?.cacheReadTokens;
+    rows.push({ k: '压缩调用缓存读', v: cacheRead == null ? '未知' : formatK(cacheRead) });
+  }
 
   const turnInv = Number(snap.turnInvocations) || 0;
   const turnNet = Number(snap.turnWorkNetTokens) || 0;
@@ -45,7 +50,7 @@ function buildMainStatusTipSpec(snap, vm) {
     const hitTxt = st.overallCacheHitRate != null ? `命中 ${Math.round(st.overallCacheHitRate * 100)}%` : '';
     rows.push({
       k: `近 ${st.windowDays || 7} 天战绩`,
-      v: [`压缩 ${st.autoCompactTotal + (st.manualAndFocusCompactTotal || 0)}`, `保活 ${st.keepAliveTotal || 0}`, hitTxt, `省 ${formatK(st.estimatedSavedRefillTokens || 0)}`].filter(Boolean).join(' · '),
+      v: [`压缩 ${st.autoCompactTotal + (st.manualAndFocusCompactTotal || 0)}`, `保活 ${st.keepAliveTotal || 0}`, hitTxt, `估算节省 ${formatK(st.estimatedSavedRefillTokens || 0)}`].filter(Boolean).join(' · '),
       tone: 'ok',
     });
   }
@@ -75,14 +80,18 @@ function buildCalTagTipSpec(snap) {
   };
 }
 
+function formatBackgroundStatus(item) {
+  const states = {
+    ready: item.needsCompact ? '待压缩' : '待保活', cooldown: '冷却中', monitor: '监测中',
+    running: '执行中', skipped: '已跳过', failed: '执行失败', unknown: '待核实', verified: '已验证',
+  };
+  return states[item.nativeState] || '监测中';
+}
+
 function buildBgBadgeTipSpec(bg) {
   if (!bg?.monitoredCount) return null;
   const rows = (bg.items || []).slice(0, 5).map((it) => {
-    const tag = it.needsCompact
-      ? (it.detourState === 'not-in-sidebar' ? '跨窗待压' : (it.detourState === 'cooldown' ? '冷却中' : '排队自动压缩'))
-      : (it.needsDetourKeepAlive
-        ? (it.detourState === 'not-in-sidebar' ? '跨窗待保活' : (it.detourState === 'cooldown' ? '冷却中' : '排队闪切保活'))
-        : `保活 ${it.pings}/${it.maxPings}`);
+    const tag = formatBackgroundStatus(it);
     return { k: it.title.slice(0, 18), v: `${it.contextPct}% · 倒计时 ${formatMMSS(it.remainingSec)} · ${tag}`, tone: it.needsCompact ? 'warn' : 'ok' };
   });
   return {
@@ -90,7 +99,7 @@ function buildBgBadgeTipSpec(bg) {
     pill: bg.needsCompactCount > 0 ? `${bg.needsCompactCount} 待压缩` : `${bg.monitoredCount} 守护中`,
     pillTone: bg.needsCompactCount > 0 ? 'warn' : 'ok',
     rows,
-    foot: '全局空闲 ≥60s 自动后台 1 秒闪切压缩；点击可展开列表直达。',
+    foot: '点击展开后台会话与执行状态。',
   };
 }
 

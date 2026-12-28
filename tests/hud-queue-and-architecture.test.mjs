@@ -4,9 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
+import { loadConfig, getConfigPath } from '../lib/infra/config.mjs';
+import { recordHudFrontendEvents } from '../sidecars/hud-daemon/events.mjs';
+import { buildConversationSnapshot } from '../sidecars/hud-daemon/snapshot.mjs';
 import { assembleHudClientSource } from '../sidecars/hud-daemon/bundler.mjs';
 import { MockEl, createMockDocument } from './helpers/mock-dom.mjs';
-import { ROOT, makeNeonSnap } from './helpers/fixtures.mjs';
+import { ROOT, makeNeonSnap, mkTmpDir } from './helpers/fixtures.mjs';
 
 function createQueuedComposerEnv({ cid, queueMode = 'promote-after-busy', collapsed = false, preUserQueued = true, takeoverVisible = false } = {}) {
   const env = createMockDocument({ pathname: `/c/${cid}`, realTimers: true });
@@ -189,67 +192,108 @@ test('queued /compact & keepalive auto-promote via Send Now with streaming, take
     assert.equal(env6.getSendClicks(), 0);
   } finally { env6.cleanup(); }
 
-  // 7. Detour /compact interrupted by user activity clears half-typed /compact draft before jumping back
-  const origCid = 'aaaaaaaa-1111-4111-8111-111111111111';
-  const targetCid = 'bbbbbbbb-2222-4222-8222-222222222222';
-  const env7 = createMockDocument({ pathname: `/c/${origCid}`, realTimers: true });
+  // A stale detour assignment never navigates or sends, even on a focused idle page.
+  const env7 = createQueuedComposerEnv({ cid, preUserQueued: false, queueMode: 'immediate' });
   try {
-    const view = new MockEl('div');
-    view.setAttribute('data-testid', 'conversation-view');
-    view.setAttribute('data-cascade-id', origCid);
-    const box = new MockEl('div');
-    box.setAttribute('data-testid', 'agent-input-box');
-    const ed = new MockEl('div');
-    ed.setAttribute('data-lexical-editor', 'true');
-    box.appendChild(ed);
-    view.appendChild(box);
-    env7.bodyEl.appendChild(view);
-
-    // Sidebar rows swap active view & keep separate per-session draft text
-    const drafts = new Map([[origCid, ''], [targetCid, '']]);
-    const makeRow = (id) => {
-      const row = new MockEl('div');
-      row.setAttribute('data-testid', 'conversation-row-sidebar');
-      row.setAttribute('data-cascade-id', id);
-      row.addEventListener('click', () => {
-        const prev = view.getAttribute('data-cascade-id');
-        drafts.set(prev, ed.textContent);
-        view.setAttribute('data-cascade-id', id);
-        env7.win.location.pathname = `/c/${id}`;
-        ed.textContent = drafts.get(id) || '';
-      });
-      env7.bodyEl.appendChild(row);
-    };
-    makeRow(origCid);
-    makeRow(targetCid);
-
-    const hud7 = env7.mountHud();
-    const snap7 = makeNeonSnap(origCid, {
-      totalContextTokens: 80_000, lastPlannerAtMs: Date.now() - 60_000, idleSec: 60,
-      globalIdleBeforeDetourSec: 0.01, detourGraceSeconds: 0.05,
-      detourCompactTarget: {
-        detourKind: 'compact', conversationId: targetCid, title: 'Target',
-        model: 'gemini-4-neon-xhigh', totalContextTokens: 380_000, contextPct: 74,
-        tier: 'heavy', epochKey: `${targetCid}:1`, remainingSec: 400,
-      },
+    const snap = makeNeonSnap(cid, {
+      totalContextTokens: 80_000, lastPlannerAtMs: Date.now() - 60_000,
+      globalIdleBeforeDetourSec: 0.01, detourGraceSeconds: 0.01, backgroundDetourEnabled: true,
+      detourCompactTarget: { conversationId: 'bbbbbbbb-2222-4222-8222-222222222222', detourKind: 'compact' },
     });
-    await new Promise((r) => setTimeout(r, 30));
-    hud7.update(snap7);
-    await new Promise((r) => setTimeout(r, 120));
-    hud7.update(snap7);
-    // Interrupt right after detour lands on targetCid & inserts '/compact'
-    const waitDeadline = Date.now() + 1500;
-    while (Date.now() < waitDeadline && !(view.getAttribute('data-cascade-id') === targetCid && ed.textContent.includes('/compact'))) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.equal(view.getAttribute('data-cascade-id'), targetCid);
-    assert.equal(ed.textContent.trim(), '/compact');
-    env7.doc.dispatchEvent({ type: 'pointerdown', isTrusted: true, target: env7.bodyEl });
-    await new Promise((r) => setTimeout(r, 350));
-    assert.equal(view.getAttribute('data-cascade-id'), origCid);
-    assert.equal(drafts.get(targetCid), '');
-    assert.equal(hud7.drainEvents().find((e) => e.event === 'detour_failed')?.reason, 'user-interrupted');
+    env7.hud.update(snap);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    env7.hud.update(snap);
+    assert.equal(env7.hud.getConversationId(), cid);
+    assert.equal(env7.doc.querySelector('.cg-banner').hidden, true);
+    assert.equal(env7.getSendClicks(), 0);
   } finally { env7.cleanup(); }
+});
+
+test('stats switch persists a global opt-in, including an empty dashboard and a v9 upgrade', (t) => {
+  const dataDir = mkTmpDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const fresh = loadConfig(dataDir);
+  assert.equal(fresh.version, 10);
+  assert.equal(fresh.backgroundKeeper.keepAliveUnder40, false);
+  assert.equal(fresh.idleAutoCompact.backgroundDetourEnabled, false);
+  fs.writeFileSync(getConfigPath(dataDir), JSON.stringify({
+    version: 9, hud: { minKeepWarmTokens: 99999 },
+    backgroundKeeper: { keepAliveUnder40: true, useAgentApiKeepAlive: true },
+    idleAutoCompact: { backgroundDetourEnabled: true },
+  }));
+
+  const env = createQueuedComposerEnv({ cid: '', preUserQueued: false });
+  t.after(env.cleanup);
+  const cfg = loadConfig(dataDir);
+  const makeSnap = () => buildConversationSnapshot('', loadConfig(dataDir), { dataDir });
+  env.hud.update(makeSnap());
+  env.doc.querySelector('.cg-stats-btn').click();
+  const btn = env.doc.querySelector('[data-bg-keepalive]');
+  assert.equal(btn.getAttribute('aria-pressed'), 'false');
+  assert.equal(btn.textContent, '非激活会话保活：关');
+  for (const enabled of [true, false]) {
+    btn.click();
+    const events = env.hud.drainEvents();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].enabled, enabled);
+    recordHudFrontendEvents(events, cfg, { dataDir });
+    const persisted = loadConfig(dataDir);
+    assert.equal(persisted.backgroundKeeper.keepAliveUnder40, enabled);
+    assert.equal(persisted.backgroundKeeper.useAgentApiKeepAlive, false);
+    assert.equal(persisted.idleAutoCompact.backgroundDetourEnabled, false);
+    assert.equal(persisted.hud.minKeepWarmTokens, 99999);
+    env.hud.update(makeSnap());
+    assert.equal(btn.getAttribute('aria-pressed'), String(enabled));
+    assert.equal(btn.textContent, enabled ? '非激活会话保活：开' : '非激活会话保活：关');
+  }
+  recordHudFrontendEvents([{ event: 'set_background_keepalive', enabled: 'true' }], cfg, { dataDir });
+  assert.equal(loadConfig(dataDir).backgroundKeeper.keepAliveUnder40, false);
+});
+
+test('only a visible focused composer runs foreground actions and inactive page probes reject unsafe inputs', async (t) => {
+  const cid = 'dddddddd-4444-4444-8444-444444444444';
+  const env = createQueuedComposerEnv({ cid, queueMode: 'immediate', preUserQueued: false });
+  t.after(env.cleanup);
+  const snap = makeNeonSnap(cid, { autoCompactGraceSeconds: 0.02 });
+  const banner = env.doc.querySelector('.cg-banner');
+  const editor = env.box.querySelector('[data-lexical-editor]');
+  const focus = (on) => { env.doc.hasFocus = () => on; env.win.dispatchEvent({ type: on ? 'focus' : 'blur' }); };
+  for (const [hidden, focused] of [[false, false], [true, true]]) {
+    env.doc.hidden = hidden; focus(focused);
+    env.hud.update(snap);
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    env.hud.update(snap);
+    assert.equal(env.hud.getPageState().focused, false);
+    assert.equal(banner.hidden, true);
+    assert.equal(env.getSendClicks(), 0);
+  }
+  env.doc.hidden = false;
+  focus(false);
+  assert.equal(env.hud.getPageState().safeForBackground, true);
+  editor.textContent = '待发送';
+  assert.equal(env.hud.getPageState().safeForBackground, false);
+  editor.textContent = '';
+  const chip = new MockEl('div');
+  chip.setAttribute('data-attachment-id', 'file');
+  env.box.appendChild(chip);
+  assert.equal(env.hud.getPageState().safeForBackground, false);
+  chip.remove();
+  const { row } = env.addQueuedRow('queued', 'draft');
+  assert.equal(env.hud.getPageState().safeForBackground, false);
+  row.remove();
+  assert.equal(env.hud.getPageState().safeForBackground, true);
+  focus(true);
+  env.hud.update({ ...snap, nativeActionPending: true });
+  assert.equal(banner.hidden, true);
+  env.hud.update(snap);
+  assert.equal(banner.hidden, false);
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  env.hud.update(snap);
+  assert.equal(editor.textContent, '/compact');
+  focus(false);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(editor.textContent, '');
+  assert.equal(env.getSendClicks(), 0);
 });
 
 test('architecture guardrails: strict file size ceiling, unidirectional layers, and clean IIFE assembly', () => {
@@ -299,5 +343,5 @@ test('architecture guardrails: strict file size ceiling, unidirectional layers, 
   assert.doesNotMatch(src, /\.\s*title\s*=/);
   assert.match(src, /popover', 'hint'/);
   assert.match(src, /promoteNewlyQueuedCommand/);
-  assert.match(src, /executeDetourCompact/);
+  assert.doesNotMatch(src, /executeDetourCompact/);
 });

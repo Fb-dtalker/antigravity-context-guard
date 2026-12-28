@@ -25,7 +25,7 @@ function isAutoEnabled(snap) {
 }
 
 function getEffectiveSnap() {
-  return autoRunner.isDetourBusy() ? latestSnap : resolveEffectiveSnapshot(latestSnap, getConversationId());
+  return resolveEffectiveSnapshot(latestSnap, getConversationId());
 }
 
 function getEffectiveBg(snap = getEffectiveSnap(), nowMs = Date.now()) {
@@ -79,8 +79,6 @@ const autoRunner = createAutoRunner({
   onClearBanner: () => view.clearBanner(),
   onEmit: emitTelemetry,
   onFlash: flashStatus,
-  onDetourBusy: () => {},
-  getActivityTs: () => lastGlobalActivityAt,
   getTypingTs: () => lastUserTypingAt,
 });
 
@@ -104,6 +102,7 @@ const view = createHudView({
   actions: {
     onDismissToast: () => panels.dismissToast(),
     onTogglePanel: (name, opts) => panels.toggle(name, opts),
+    onSetBackgroundKeepAlive: (enabled) => emitTelemetry('set_background_keepalive', { enabled }),
     onToggleKeepAlive: () => {
       const snap = getEffectiveSnap();
       const cid = String(snap?.conversationId || '').trim();
@@ -131,16 +130,15 @@ const view = createHudView({
 function render() {
   if (destroyed) return;
   const liveCid = getConversationId();
-  const detourBusy = autoRunner.isDetourBusy();
   if (!view.ensureMounted()) {
     popover.hide();
     panels.closeAll();
-    if (!detourBusy) { autoRunner.clearGrace(); lastRenderedCid = liveCid; }
+    autoRunner.clearGrace(); lastRenderedCid = liveCid;
     return;
   }
   const nowMs = Date.now();
   const streaming = isSessionStreaming();
-  if (!detourBusy && liveCid !== lastRenderedCid) {
+  if (liveCid !== lastRenderedCid) {
     autoRunner.clearGrace();
     panels.closeAll();
     popover.hide();
@@ -149,7 +147,7 @@ function render() {
     lastRenderedCid = liveCid;
   }
 
-  const snap = detourBusy ? latestSnap : resolveEffectiveSnapshot(latestSnap, liveCid);
+  const snap = resolveEffectiveSnapshot(latestSnap, liveCid);
   const autoOn = isAutoEnabled(snap);
   const keepAliveSkipped = resolveEffectiveKeepAliveSkipped(snap, keepAliveOverrides.get(snap?.conversationId), nowMs);
   panels.syncBgAndToast(snap, nowMs);
@@ -165,7 +163,6 @@ function onGlobalActivity(e) {
   if (e?.key === 'Escape') { popover.hide(); panels.closeAll(); }
   if (!isTrustedUserEvent(e)) return;
   lastGlobalActivityAt = Date.now();
-  if (autoRunner.cancelDetourGraceIfActive()) render();
 }
 
 function onKeyActivity(e) {
@@ -186,12 +183,13 @@ function onDocClick(e) {
     lastGlobalActivityAt = Date.now();
     if (!view.getHost()?.contains?.(t)) scheduleNavRender();
   }
-  if (!autoRunner.isDetourBusy()) panels.handleOutsideClick(t);
+  panels.handleOutsideClick(t);
 }
 
 const onPopState = () => { if (!destroyed) render(); };
-const onWinFocus = () => { lastGlobalActivityAt = Date.now(); autoRunner.cancelDetourGraceIfActive(); if (!destroyed) render(); };
-const onVisChange = () => { if (!destroyed && !doc.hidden) render(); };
+const onWinFocus = () => { lastGlobalActivityAt = Date.now(); if (!destroyed) render(); };
+const onVisChange = () => { if (!destroyed) render(); };
+const onBlur = () => autoRunner.clearGrace();
 const DOC_EVENTS = [
   ['keydown', onKeyActivity, true],
   ['input', onKeyActivity, true],
@@ -201,7 +199,7 @@ const DOC_EVENTS = [
   ['visibilitychange', onVisChange, false],
 ];
 for (const [ev, fn, opt] of DOC_EVENTS) doc.addEventListener(ev, fn, opt);
-safe(() => { win.addEventListener?.('popstate', onPopState); win.addEventListener?.('focus', onWinFocus); });
+safe(() => { win.addEventListener?.('popstate', onPopState); win.addEventListener?.('focus', onWinFocus); win.addEventListener?.('blur', onBlur); });
 
 const tickTimer = win.setInterval(() => { if (!destroyed && !doc.hidden) render(); }, 1000);
 
@@ -215,7 +213,8 @@ const api = {
       conversationId: cid, hidden: Boolean(doc.hidden), streaming: isSessionStreaming(),
       editorEmpty: ed ? editorText(ed).length === 0 : false,
       globalIdleSec: Math.round(Math.max(0, (Date.now() - lastGlobalActivityAt) / 1000)),
-      detourBusy: autoRunner.isDetourBusy(),
+      focused: pageHasFocus(),
+      safeForBackground: !autoRunner.isBusy() && safeForBackground(cid, ed),
       visibleConversationIds: getVisibleConversationIds(),
       sidebarConversationIds: getVisibleSidebarConversationIds(),
       autoEnabled: cid ? isAutoEnabled(latestSnap?.conversationId === cid ? latestSnap : { conversationId: cid }) : undefined,
@@ -226,10 +225,11 @@ const api = {
     const inc = snapshot || null;
     const live = getConversationId();
     reconcileKeepAliveOverrides(keepAliveOverrides, inc, Date.now());
-    latestSnap = (!autoRunner.isDetourBusy() && inc && String(inc.conversationId || '').trim() !== live)
+    latestSnap = (inc && String(inc.conversationId || '').trim() !== live)
       ? resolveEffectiveSnapshot(inc, live) : inc;
     lastSnapshotReceivedAt = Date.now();
     render();
+    if (view.refs.bgKeepAliveBtn) view.setBackgroundKeepAliveState(inc?.backgroundKeepAliveEnabled === true);
     if (panels.isStatsOpen()) panels.renderStatsNow();
   },
   destroy() {
@@ -240,7 +240,7 @@ const api = {
     if (navFollowTimer) { win.clearTimeout(navFollowTimer); navFollowTimer = 0; }
     popover.destroy();
     for (const [ev, fn, opt] of DOC_EVENTS) doc.removeEventListener(ev, fn, typeof opt === 'object' ? true : opt);
-    safe(() => { win.removeEventListener?.('popstate', onPopState); win.removeEventListener?.('focus', onWinFocus); });
+    safe(() => { win.removeEventListener?.('popstate', onPopState); win.removeEventListener?.('focus', onWinFocus); win.removeEventListener?.('blur', onBlur); });
     view.destroy();
     if (G.__agCtxGuardHud === api) delete G.__agCtxGuardHud;
   },

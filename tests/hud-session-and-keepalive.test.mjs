@@ -44,7 +44,7 @@ test('HUD ViewModel, New Task & session switch isolation, and split-pane focus s
   const prevSnap = makeNeonSnap(cidA, { totalContextTokens: 315_000, statsSummary: { estimatedSavedRefillTokens: 1_990_000 }, detourCompactTarget: { conversationId: cidB } });
   const newSnap = resolveEffectiveSnapshot(prevSnap, '');
   assert.equal(newSnap.hasData, false);
-  assert.equal(newSnap.detourCompactTarget, null);
+  assert.equal(newSnap.detourCompactTarget, undefined);
   assert.equal(newSnap.statsSummary.estimatedSavedRefillTokens, 1_990_000);
   assert.equal(resolveEffectiveSnapshot(prevSnap, cidB).isSyncing, true);
   assert.equal(resolveEffectiveSnapshot(prevSnap, cidA), prevSnap);

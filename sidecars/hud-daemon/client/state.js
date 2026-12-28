@@ -35,6 +35,7 @@ export function buildTelemetryEvent(event, extra = {}, { liveCid = '', snap = nu
     focused: Boolean(extra.focused),
     epochKey: extra.epochKey ?? '',
   };
+  if (event === 'set_background_keepalive' && typeof extra.enabled === 'boolean') row.enabled = extra.enabled;
   if (extra.skipEpochMs !== undefined) row.skipEpochMs = Math.max(0, Math.floor(Number(extra.skipEpochMs) || 0));
   return row;
 }
@@ -80,7 +81,7 @@ export function filterBgSummaryWithOverrides(bg, overrides, nowMs = Date.now()) 
     ...bg,
     monitoredCount: Math.max(0, (Number(bg.monitoredCount) || 0) - (bg.items.length - kept.length)),
     needsCompactCount: kept.filter((x) => x.needsCompact).length,
-    keptAliveCount: kept.filter((x) => (x.pings || 0) > 0 || x.needsDetourKeepAlive).length,
+    keptAliveCount: kept.filter((x) => (x.pings || 0) > 0 || x.needsKeepAlive).length,
     items: kept,
   };
 }
@@ -96,9 +97,6 @@ export function resolveEffectiveSnapshot(snap, liveCid) {
     bgSummary: snap.bgSummary || null,
     statsSummary: snap.statsSummary || null,
     focusCompactPresets: Array.isArray(snap.focusCompactPresets) ? snap.focusCompactPresets : [],
-    backgroundDetourEnabled: snap.backgroundDetourEnabled,
-    globalIdleBeforeDetourSec: snap.globalIdleBeforeDetourSec,
-    detourGraceSeconds: snap.detourGraceSeconds,
-    detourCompactTarget: null,
+    backgroundKeepAliveEnabled: snap.backgroundKeepAliveEnabled === true,
   };
 }

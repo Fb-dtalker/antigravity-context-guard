@@ -27,9 +27,12 @@ function buildEmptyViewModel(snap, { streaming, version }) {
   };
 }
 
-function resolveCacheDisplay({ streaming, isExpired, idleSec, remainingSec, actionAtSec, warnAtSec, expirySec, expiryMin }) {
+function resolveCacheDisplay({ streaming, isPostCompact, isExpired, idleSec, remainingSec, actionAtSec, warnAtSec, expirySec, expiryMin }) {
   if (streaming) {
     return { state: 'streaming', ttlText: '● 生成中', cacheStatusText: '生成中（本轮结束后重新倒计时）', cacheStatusTone: '' };
+  }
+  if (isPostCompact) {
+    return { state: 'ok', ttlText: '待续聊', cacheStatusText: '等待下一轮生成', cacheStatusTone: '' };
   }
   if (isExpired) {
     return { state: 'cold', ttlText: `❄ 已失效 · 空闲 ${formatMMSS(idleSec)}`, cacheStatusText: `已失效（空闲 ${formatMMSS(idleSec)}，超出 ${expiryMin}m）`, cacheStatusTone: 'cold' };
@@ -65,7 +68,7 @@ function resolveNextAction({ autoOn, streaming, isExpired, isPostCompact, idleCo
 }
 
 function resolveRegimeTag({ isPostCompact, isExpired, tier, streaming, autoOn, idleCompactEnabled, compactTriggerSec, idleSec, heavyPct, notchPct, heavyMin, modMin, showKeepAliveToggle, kaSkipped, curPings, maxPings }) {
-  if (isPostCompact) return '已压缩';
+  if (isPostCompact) return '已压缩 · 估算';
   if (isExpired) return curPings > 0 ? `已保活 ${curPings}/${maxPings}` : '';
   if (tier !== 'light') {
     const left = Math.max(0, Math.ceil(compactTriggerSec - idleSec));
@@ -111,7 +114,7 @@ export function computeHudViewModel(
   const driftSec = lastSnapshotReceivedAt > 0 ? Math.max(0, (nowMs - lastSnapshotReceivedAt) / 1000) : 0;
   const idleSec = snap.lastPlannerAtMs ? Math.max(0, (nowMs - snap.lastPlannerAtMs) / 1000) : (Number(snap.idleSec || 0) + driftSec);
   const remainingSec = Math.max(0, expirySec - idleSec);
-  const isExpired = !streaming && idleSec >= expirySec;
+  const isExpired = !streaming && !isPostCompact && idleSec >= expirySec;
   const tier = ratio >= heavyRatio ? 'heavy' : (ratio >= modRatio ? 'moderate' : 'light');
   const compactTriggerSec = tier === 'heavy' ? compactHeavySec : compactModSec;
   const kaSkipped = keepAliveSkipped === null ? resolveEffectiveKeepAliveSkipped(snap, null, nowMs) : Boolean(keepAliveSkipped);
@@ -119,13 +122,13 @@ export function computeHudViewModel(
     tier === 'light' && !isExpired && !isPostCompact && !streaming && autoOn && total >= minKeepWarm && (curPings < maxPings || kaSkipped),
   );
 
-  const display = resolveCacheDisplay({ streaming, isExpired, idleSec, remainingSec, actionAtSec, warnAtSec, expirySec, expiryMin });
+  const display = resolveCacheDisplay({ streaming, isPostCompact, isExpired, idleSec, remainingSec, actionAtSec, warnAtSec, expirySec, expiryMin });
   const nextAct = resolveNextAction({ autoOn, streaming, isExpired, isPostCompact, idleCompactEnabled, tier, compactTriggerSec, idleSec, total, minKeepWarm, kaSkipped, curPings, maxPings, actionAtSec });
   const regimeTag = resolveRegimeTag({ isPostCompact, isExpired, tier, streaming, autoOn, idleCompactEnabled, compactTriggerSec, idleSec, heavyPct, notchPct, heavyMin, modMin, showKeepAliveToggle, kaSkipped, curPings, maxPings });
-  const hitPct = snap.rollingCacheHitRate !== null && snap.rollingCacheHitRate !== undefined ? `命中 ${Math.round(snap.rollingCacheHitRate * 100)}%` : '';
+  const hitPct = !isPostCompact && snap.rollingCacheHitRate != null ? `命中 ${Math.round(snap.rollingCacheHitRate * 100)}%` : '';
 
   let hoverFootText = `点击倒计时或右侧战报展开 7 天统计 · v${version}`;
-  if (isPostCompact) hoverFootText = '刚完成 /compact，精确上下文体积将在下轮刷新。';
+  if (isPostCompact) hoverFootText = '占用根据固定基础值和摘要估算，下一轮生成后按实际输入刷新。';
   else if (isExpired && tier !== 'light') hoverFootText = '⚠️ 重上下文缓存已失效！换话题建议新开对话，继续原任务建议先点 /compact。';
   else if (isExpired) hoverFootText = '缓存已失效，下次发消息将重新加载上下文；如切换话题建议新开对话。';
 

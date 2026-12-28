@@ -9,7 +9,6 @@ import { buildHudStatsSummary } from '../../lib/app/stats.mjs';
 import { HUD_VERSION, assembleHudClientSource } from './bundler.mjs';
 import { logLine, acquireSingleInstanceLock, registerPidCleanup, readInstalledPluginVersion } from './runtime.mjs';
 import { getDevToolsPortFilePath, readActiveCdpPort, isEligibleAntigravityPage, listEligiblePages, MinimalCdpClient } from './cdp.mjs';
-import { selectDetourAssignmentForPages } from './detour.mjs';
 import { buildConversationSnapshot } from './snapshot.mjs';
 import { recordHudFrontendEvents } from './events.mjs';
 import { createBackgroundRunner } from './bg-runner.mjs';
@@ -21,7 +20,6 @@ export {
   readActiveCdpPort,
   isEligibleAntigravityPage,
   listEligiblePages,
-  selectDetourAssignmentForPages,
   buildConversationSnapshot,
 };
 
@@ -35,28 +33,41 @@ async function pollConnectedPage(page, client, cfg, { dataDir, onEvents }) {
     await client.send('Runtime.evaluate', { expression: HUD_CLIENT_SOURCE, returnByValue: false });
     logLine(`Injected HUD v${HUD_VERSION} into page "${page.title}"`, dataDir);
   }
-  const state = await client.evalValue('window.__agCtxGuardHud?.getPageState?.() || null');
-  const drained = await client.evalValue('window.__agCtxGuardHud?.drainEvents?.() || []');
+  return readPageEntry(page, client, cfg, { dataDir, onEvents });
+}
+
+async function readPageEntry(page, client, cfg, { dataDir, onEvents }) {
+  const { state, drained } = await client.evalValue(
+    '({state: window.__agCtxGuardHud?.getPageState?.(), drained: window.__agCtxGuardHud?.drainEvents?.()})',
+  );
   if (Array.isArray(drained) && drained.length > 0) onEvents(drained, cfg);
+  if (typeof state?.focused !== 'boolean' || !Array.isArray(state.visibleConversationIds)) throw new Error('Incomplete page state');
 
   const cid = String(state?.conversationId || '').trim();
-  const sidebarIds = new Set(Array.isArray(state?.sidebarConversationIds) ? state.sidebarConversationIds.filter(isUuid) : []);
-  const visibleCids = new Set(Array.isArray(state?.visibleConversationIds) ? state.visibleConversationIds.filter(isUuid) : []);
+  const visibleCids = new Set(state.visibleConversationIds.filter(isUuid));
   if (isUuid(cid)) visibleCids.add(cid);
+  const routeId = String(page.url || '').match(/\/c\/([a-f\d-]+)/i)?.[1];
+  if (isUuid(routeId)) visibleCids.add(routeId);
   if (isUuid(cid) && typeof state?.autoEnabled === 'boolean') saveAutoPref(dataDir, cid, state.autoEnabled);
 
   return {
     client,
     wsUrl: page.webSocketDebuggerUrl,
     cid,
-    hidden: Boolean(state?.hidden),
-    streaming: Boolean(state?.streaming),
-    editorEmpty: Boolean(state?.editorEmpty),
-    detourBusy: Boolean(state?.detourBusy),
-    globalIdleSec: Number.isFinite(Number(state?.globalIdleSec)) ? Number(state.globalIdleSec) : null,
-    sidebarIds,
+    focused: state.focused === true,
+    safeForBackground: state.safeForBackground === true && state.autoEnabled === true,
     visibleCids,
   };
+}
+
+export function protectedConversationIds(entries) {
+  const blocked = new Set();
+  for (const entry of entries) {
+    for (const id of entry.visibleCids) {
+      if (entry.focused !== false || entry.safeForBackground !== true || entry.cid !== id) blocked.add(id);
+    }
+  }
+  return blocked;
 }
 
 async function runDaemon() {
@@ -92,7 +103,6 @@ async function runDaemon() {
   }
 
   const clients = new Map();
-  const detourCooldownUntil = new Map();
   let cachedStats = null;
   let lastStatsRefreshAt = 0;
 
@@ -105,15 +115,31 @@ async function runDaemon() {
   };
 
   const bgRunner = createBackgroundRunner({
-    dataDir, once, detourCooldownUntil,
+    dataDir, once, canSendInBackground,
     onStatsDirty: () => { lastStatsRefreshAt = 0; },
   });
 
   const onEvents = (drained, cfg) => recordHudFrontendEvents(drained, cfg, {
-    dataDir, detourCooldownUntil,
+    dataDir,
     onStatsDirty: () => { lastStatsRefreshAt = 0; },
     onKeepAliveSkipUpdated: (cid, epoch) => bgRunner.onKeepAliveSkipUpdated(cid, epoch),
   });
+
+  async function canSendInBackground(cid) {
+    // Refresh every mounted view after native preparation. A newly opened or unreadable
+    // window makes the ownership check inconclusive, so defer to a later scan.
+    const port = readActiveCdpPort();
+    if (!port) return false;
+    const pages = await listEligiblePages(port);
+    if (!pages.length) return false;
+    const cfg = loadConfig(dataDir);
+    const entries = await Promise.all(pages.map((page) => {
+      const client = clients.get(page.webSocketDebuggerUrl);
+      if (!client || client.closed) throw new Error('Window changed during preparation');
+      return readPageEntry(page, client, cfg, { dataDir, onEvents });
+    }));
+    return !protectedConversationIds(entries).has(cid);
+  }
 
   async function syncOnce() {
     const cfg = loadConfig(dataDir);
@@ -133,9 +159,6 @@ async function runDaemon() {
       if (!liveUrls.has(wsUrl) || c.closed) { c.close(); clients.delete(wsUrl); }
     }
 
-    const fgVisibleIds = new Set();
-    const fgHiddenIds = new Set();
-    const allVisibleSidebarIds = new Set();
     const pageEntries = [];
 
     for (const page of pages) {
@@ -147,8 +170,6 @@ async function runDaemon() {
       }
       try {
         const entry = await pollConnectedPage(page, client, cfg, { dataDir, onEvents });
-        if (!entry.hidden) for (const sid of entry.sidebarIds) allVisibleSidebarIds.add(sid);
-        for (const vcid of entry.visibleCids) (entry.hidden ? fgHiddenIds : fgVisibleIds).add(vcid);
         pageEntries.push(entry);
       } catch {
         client.close();
@@ -156,22 +177,20 @@ async function runDaemon() {
       }
     }
 
-    await bgRunner.maybeScan(cfg, fgVisibleIds, fgHiddenIds, allVisibleSidebarIds);
+    const scan = bgRunner.maybeScan(cfg, protectedConversationIds(pageEntries), {
+      allowActions: pages.length > 0 && pageEntries.length === pages.length,
+    });
+    if (once) await scan;
 
     const freshCfg = loadConfig(dataDir);
     const keepAliveSkips = loadKeepAliveSkips(dataDir);
     const statsSummary = getStatsSummary(once);
-    const { targetByWsUrl, assignedTarget } = selectDetourAssignmentForPages(
-      pageEntries, bgRunner.getEvaluatedItems(),
-      { cooldownUntilByConv: detourCooldownUntil, nowMs: Date.now(), globalIdleBeforeDetourSec: Number(freshCfg.idleAutoCompact?.globalIdleBeforeDetourSec) || 60 },
-    );
 
     let synced = 0;
     for (const { client, wsUrl, cid } of pageEntries) {
       try {
         const snap = buildConversationSnapshot(cid, freshCfg, {
           bgSummary: bgRunner.getSummary(),
-          detourCompactTarget: targetByWsUrl.get(wsUrl) || null,
           statsSummary, keepAliveSkips, dataDir,
         });
         await client.send('Runtime.evaluate', { expression: `window.__agCtxGuardHud?.update?.(${JSON.stringify(snap)})`, returnByValue: false });
@@ -182,7 +201,7 @@ async function runDaemon() {
       }
     }
 
-    return { synced, activePort, pageCount: pages.length, bgSummary: bgRunner.getSummary(), detourCompactTarget: assignedTarget, statsSummary };
+    return { synced, activePort, pageCount: pages.length, bgSummary: bgRunner.getSummary(), statsSummary };
   }
 
   if (once) {

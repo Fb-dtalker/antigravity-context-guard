@@ -81,8 +81,9 @@ export class MockEl {
 
   click({ trusted = true } = {}) {
     if (this.disabled) return;
-    const ev = { type: 'click', target: this, isTrusted: trusted, preventDefault() {}, stopPropagation() {} };
-    for (const fn of (this.listeners.get('click') || [])) fn(ev);
+    let stopped = false;
+    const ev = { type: 'click', target: this, isTrusted: trusted, preventDefault() {}, stopPropagation() { stopped = true; } };
+    for (let node = this; node && !stopped; node = node.parentElement) node.dispatchEvent(ev);
   }
 
   contains(target) {
@@ -166,7 +167,7 @@ export function createMockDocument({ pathname = '/', realTimers = false } = {}) 
     dispatchEvent: (ev) => { for (const fn of (winListeners.get(ev.type) || [])) fn(ev); },
   };
   const doc = {
-    hidden: false, documentElement: htmlEl, head: headEl, body: bodyEl,
+    hasFocus: () => true, hidden: false, documentElement: htmlEl, head: headEl, body: bodyEl,
     createElement: (t) => new MockEl(t),
     createTextNode: (t) => ({ textContent: String(t), parentElement: null }),
     getElementById: (id) => htmlEl.querySelectorAll('[id]').find((e) => e.id === id) || null,

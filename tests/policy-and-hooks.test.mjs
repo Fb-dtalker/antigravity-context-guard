@@ -132,7 +132,7 @@ test('analyzeTranscript handles keepalive, cold-refill exclusion, cross-model gu
   assert.ok(afterCmp.totalContextTokens >= 20000 && afterCmp.totalContextTokens <= 40000);
 });
 
-test('PreInvocation hooks, command-guard, config v4->v9 migration, and CLI hook scripts', () => {
+test('PreInvocation hooks, command-guard, config v4->v10 migration, and CLI hook scripts', () => {
   const tmp = mkTmpDir();
   const dataDir = path.join(tmp, 'data');
   const artDir = path.join(tmp, 'art');
@@ -188,7 +188,7 @@ test('PreInvocation hooks, command-guard, config v4->v9 migration, and CLI hook 
   assert.equal(evaluateCommandForBloat('git log -n 5 -p', { cwd: tmp, config: DEFAULT_CONFIG.logBloatGuard }).action, 'allow');
   assert.equal(evaluateCommandForBloat('dir /s C:\\Workspace', { cwd: tmp, config: DEFAULT_CONFIG.logBloatGuard }).action, 'deny');
 
-  // Config v4 -> v9 migration
+  // Config v4 -> v10 migration
   const migDir = path.join(tmp, 'mig');
   fs.mkdirSync(migDir, { recursive: true });
   fs.writeFileSync(path.join(migDir, 'config.json'), JSON.stringify({

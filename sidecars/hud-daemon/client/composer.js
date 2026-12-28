@@ -1,4 +1,4 @@
-// Composer editor input automation, command submission, and 1-second background detour engine.
+// Composer editor input automation and command submission.
 
 function fireEvt(ed, ctor, type, init) {
   if (!ed?.dispatchEvent) return;
@@ -42,18 +42,8 @@ function insertText(ed, text) {
   if (emit) fireEvt(ed, 'InputEvent', 'input', { bubbles: true, inputType: 'insertText', data: text });
 }
 
-function clearEditorDraftIfMatches(ed, expectedPrefixes) {
-  if (!ed) return false;
-  const cur = editorText(ed);
-  if (!cur) return false;
-  const lowCur = cur.toLowerCase();
-  const prefixes = Array.isArray(expectedPrefixes) ? expectedPrefixes : [expectedPrefixes];
-  const matched = prefixes.some((p) => {
-    const low = String(p || '').trim().toLowerCase();
-    return low && (lowCur.startsWith(low) || low.startsWith(lowCur));
-  });
-  if (!matched) return false;
-  safe(() => ed.focus?.());
+function clearEditorDraftIfMatches(ed, expectedDrafts) {
+  if (!ed || !expectedDrafts.includes(editorText(ed))) return false;
   if (isField(ed)) {
     const proto = win['HTML' + (/^I/i.test(ed.tagName) ? 'Input' : 'TextArea') + 'Element']?.prototype;
     const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -63,7 +53,7 @@ function clearEditorDraftIfMatches(ed, expectedPrefixes) {
     return true;
   }
   let deleted = false;
-  safe(() => {
+  if (isForegroundComposer()) safe(() => {
     const sel = win.getSelection?.() || doc.getSelection?.();
     if (sel?.removeAllRanges && doc.createRange) {
       const r = doc.createRange();
@@ -114,7 +104,8 @@ async function submitCompactCommand({ requireEmpty = true, instruction = '', exp
   const { ed, startCid } = pre;
 
   insertText(ed, '/compact');
-  const cleanupCompactDraft = () => { if (requireEmpty) clearEditorDraftIfMatches(ed, ['/compact', 'compact']); };
+  const ownedDrafts = ['/compact', 'compact'];
+  const cleanupCompactDraft = () => { if (requireEmpty) clearEditorDraftIfMatches(ed, ownedDrafts); };
   let pickEl = null;
   for (let i = 0; i < 12 && !pickEl; i++) {
     await sleep(45);
@@ -139,6 +130,7 @@ async function submitCompactCommand({ requireEmpty = true, instruction = '', exp
   if (cleanInstr) {
     const curRaw = editorRawText(ed);
     insertText(ed, `${curRaw.length > 0 && !/\s$/.test(curRaw) ? ' ' : ''}${cleanInstr}`);
+    ownedDrafts.push(editorText(ed));
     await sleep(45);
     if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
     if (shouldAbort?.()) { cleanupCompactDraft(); return { ok: false, reason: 'user-interrupted' }; }
@@ -159,7 +151,7 @@ async function submitKeepWarmPrompt(promptText, { requireEmpty = true, expectedC
   await sleep(60);
   if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
   if (shouldAbort?.()) {
-    if (requireEmpty) clearEditorDraftIfMatches(ed, [promptText.slice(0, 24), '[cache-keepalive]']);
+    if (requireEmpty) clearEditorDraftIfMatches(ed, [promptText.trim()]);
     return { ok: false, reason: 'user-interrupted' };
   }
 
@@ -167,45 +159,4 @@ async function submitKeepWarmPrompt(promptText, { requireEmpty = true, expectedC
   const sendRes = clickSendOrEnter(ed);
   const promo = await promoteNewlyQueuedCommand({ preQueuedIds, kind: 'keepalive', expectedText: promptText, startCid, shouldAbort });
   return finalizeQueuedSubmit(sendRes, promo);
-}
-
-async function executeDetourCompact(target, { getActivityTs, keepWarmPrompt, onStateChange }) {
-  if (!target?.conversationId) return { ok: false, reason: 'invalid-target' };
-  const origCid = getConversationId();
-  if (!origCid || origCid === target.conversationId) return { ok: false, reason: 'same-session' };
-
-  const activityAtStart = getActivityTs();
-  const isInterrupted = () => getActivityTs() > activityAtStart;
-  onStateChange(true);
-  try {
-    jumpToConversation(target.conversationId);
-    let arrived = false;
-    for (let i = 0; i < 20; i++) {
-      await sleep(100);
-      if (isInterrupted()) { jumpToConversation(origCid); return { ok: false, reason: 'user-interrupted' }; }
-      if (getConversationId() === target.conversationId) { arrived = true; break; }
-    }
-    if (!arrived) { jumpToConversation(origCid); return { ok: false, reason: 'nav-timeout' }; }
-
-    let ready = false;
-    for (let i = 0; i < 12; i++) {
-      await sleep(100);
-      if (isInterrupted()) { jumpToConversation(origCid); return { ok: false, reason: 'user-interrupted' }; }
-      if (findMainEditor()) { ready = true; break; }
-    }
-    if (!ready) { jumpToConversation(origCid); return { ok: false, reason: 'no-composer' }; }
-
-    await sleep(150);
-    if (isInterrupted()) { jumpToConversation(origCid); return { ok: false, reason: 'user-interrupted' }; }
-
-    const res = target.detourKind === 'keepalive'
-      ? await submitKeepWarmPrompt(keepWarmPrompt, { requireEmpty: true, expectedCid: target.conversationId, shouldAbort: isInterrupted })
-      : await submitCompactCommand({ requireEmpty: true, instruction: '', expectedCid: target.conversationId, shouldAbort: isInterrupted });
-    if (res.ok) await sleep(res.promotedFromQueue ? 250 : 200);
-    jumpToConversation(origCid);
-    await sleep(200);
-    return res;
-  } finally {
-    onStateChange(false);
-  }
 }

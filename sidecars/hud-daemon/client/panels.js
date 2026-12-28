@@ -20,7 +20,8 @@ function renderStatsPanel(el, snap, { onClose, onResetProfile }) {
   const hitPct = hitRate != null ? Math.round(hitRate * 1000) / 10 : null;
   const cards = [
     { k: '估算省下冷重灌', v: formatK(st?.estimatedSavedRefillTokens || 0), tone: 'ok' },
-    { k: '自动 / 手动压缩', v: `${st?.autoCompactTotal || 0} / ${st?.manualAndFocusCompactTotal || 0}` },
+    { k: '自动 / 手动压缩', v: `${st?.autoCompactTotal || 0} / ${st?.manualAndFocusCompactTotal || 0}`,
+      detail: st?.autoCompactNativeCount > 0 ? `后台原生 ${st.autoCompactNativeCount} 次` : '' },
     { k: '保活护航上下文', v: `${st?.keepAliveTotal || 0} 次 · ${formatK(st?.keepAliveProtectedTokens || 0)}`, tone: 'ok' },
   ];
   const profiles = Array.isArray(st?.modelTtlProfiles) ? st.modelTtlProfiles : [];
@@ -42,6 +43,7 @@ function renderStatsPanel(el, snap, { onClose, onResetProfile }) {
       cards.map((c) => h('div', { class: 'cg-sp-card' },
         h('span', { class: 'cg-sp-ck' }, c.k),
         h('span', { class: 'cg-sp-cv', 'data-tone': c.tone }, c.v),
+        c.detail && h('span', { class: 'cg-sp-muted' }, c.detail),
       )),
     ),
     snap?.hasData && (Number(snap.turnInvocations) || 0) > 0 && h('div', { class: 'cg-sp-turn' },
@@ -110,14 +112,7 @@ function renderBgMenu(el, bg, { onJump, onSkipKeepAlive }) {
     el,
     h('div', { class: 'cg-bg-menu-hdr' }, '后台守护会话（点击直达；<40% 可一键停本轮保活）'),
     items.map((it) => {
-      let statusTxt = '';
-      if (it.needsCompact) {
-        statusTxt = it.detourState === 'not-in-sidebar' ? '跨窗·需切窗压' : (it.detourState === 'cooldown' ? '绕道冷却中' : (it.detourCompactEligible ? '排队自动压' : '≥40%待压'));
-      } else if (it.needsDetourKeepAlive) {
-        statusTxt = it.detourState === 'not-in-sidebar' ? '跨窗待保活' : (it.detourState === 'cooldown' ? '绕道冷却中' : '排队闪切保活');
-      } else {
-        statusTxt = it.tier === 'heavy' ? '≥70%·5m压' : (it.tier === 'moderate' ? '≥40%·10m压' : `保活 ${it.pings}/${it.maxPings}`);
-      }
+      const statusTxt = formatBackgroundStatus(it);
       const label = it.title || it.conversationId.slice(0, 8);
       const canSkip = !it.needsCompact && it.tier === 'light' && (Number(it.pings) || 0) < (Number(it.maxPings) || 2) && typeof onSkipKeepAlive === 'function';
       return h('div', { class: 'cg-bg-item' },

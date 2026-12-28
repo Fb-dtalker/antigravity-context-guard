@@ -5,6 +5,28 @@ function findMainComposerBox() {
   return boxes.find((el) => !el.closest?.('[data-pane-unfocused]')) || boxes[0] || null;
 }
 
+function pageHasFocus() {
+  return !doc.hidden && safe(() => doc.hasFocus()) === true;
+}
+
+function isForegroundComposer() {
+  const box = findMainComposerBox();
+  return pageHasFocus() && !!box && !box.closest?.('[data-pane-unfocused]');
+}
+
+function safeForBackground(cid, editor) {
+  const box = findMainComposerBox();
+  const view = box?.closest?.('[data-testid="conversation-view"][data-cascade-id]');
+  if (typeof safe(() => doc.hasFocus()) !== 'boolean') return false;
+  if (!cid || !view || normalizeUuid(view.getAttribute('data-cascade-id')) !== cid || !editor) return false;
+  if (editorRawText(editor).length || isSessionStreaming() || hasBlockingTakeover() || getQueuedMsgRows(box).length) return false;
+  const pending = qs([
+    '[data-attachment-id]', '[data-testid*="attachment-chip"]', '[data-testid*="attachment-preview"]',
+    '[data-testid*="attached-file"]', '[data-lexical-decorator]', '[aria-busy="true"]',
+  ].join(', '), box);
+  return !pending && ![...qa('input[type="file"]', box)].some((input) => input.files?.length);
+}
+
 function findMainEditor() {
   const box = findMainComposerBox();
   if (!box) return null;
@@ -44,7 +66,6 @@ function getVisibleConversationIds() {
   const focused = getConversationId();
   if (focused) ids.add(focused);
   for (const el of qa('[data-testid="conversation-view"][data-cascade-id]')) {
-    if (el.offsetParent === null) continue;
     const cid = normalizeUuid(el.getAttribute('data-cascade-id'));
     if (cid) ids.add(cid);
   }
