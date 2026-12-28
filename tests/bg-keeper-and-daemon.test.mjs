@@ -45,15 +45,35 @@ test('background policy evaluates 3 tiers, Orchestrator detour keepalive, sideba
   });
   assert.equal(modOptIn.needsRescueKeepAlive, true);
 
+  // Default v2.6.0: minimized window does NOT fire agentapi keepalive (avoids 0% prefix-mismatch cold refill)
   const lightMin = evaluateBackgroundConversation({
     conversation: { id: '22222222-2222-2222-2222-222222222222', title: 'MinWin', runState: 'RUN_STATE_IDLE' },
     stats: { exists: true, lastPlannerStepIndex: 8, lastPlannerAtMs: nowMs - 1210_000, idleSec: 1210, model: 'gemini-4-neon-xhigh', totalContextTokens: 90_000, consecutiveKeepAlivePings: 0 },
     config: DEFAULT_CONFIG, nowMs, fgVisibleIds: fgVisible, fgHiddenIds: fgHidden,
   });
-  assert.equal(lightMin.action, 'keepalive');
+  assert.equal(lightMin.action, 'monitor');
   assert.equal(lightMin.isMinimizedFg, true);
 
+  // Regular background <40% Neon routes to native UI detour-keepalive by default
+  const lightBgNeon = evaluateBackgroundConversation({
+    conversation: { id: '77777777-7777-7777-7777-777777777777', title: 'LightNeon', runState: 'RUN_STATE_IDLE' },
+    stats: { exists: true, lastPlannerStepIndex: 8, lastPlannerAtMs: nowMs - 1210_000, idleSec: 1210, model: 'gemini-4-neon-xhigh', totalContextTokens: 90_000, consecutiveKeepAlivePings: 0 },
+    config: DEFAULT_CONFIG, nowMs, fgVisibleIds: fgVisible, fgHiddenIds: fgHidden,
+  });
+  assert.equal(lightBgNeon.action, 'detour-keepalive');
+  assert.equal(lightBgNeon.detourKeepAliveEligible, true);
+
+  // Opt-in legacy useAgentApiKeepAlive still uses agentapi for Neon while blocking all gemini-helium-* models
+  const lightMinOptIn = evaluateBackgroundConversation({
+    conversation: { id: '22222222-2222-2222-2222-222222222222', title: 'MinWin', runState: 'RUN_STATE_IDLE' },
+    stats: { exists: true, lastPlannerStepIndex: 8, lastPlannerAtMs: nowMs - 1210_000, idleSec: 1210, model: 'gemini-4-neon-xhigh', totalContextTokens: 90_000, consecutiveKeepAlivePings: 0 },
+    config: { ...DEFAULT_CONFIG, backgroundKeeper: { ...DEFAULT_CONFIG.backgroundKeeper, useAgentApiKeepAlive: true } },
+    nowMs, fgVisibleIds: fgVisible, fgHiddenIds: fgHidden,
+  });
+  assert.equal(lightMinOptIn.action, 'keepalive');
+
   assert.equal(isAgentApiModelUnsupported('gemini-helium-xhigh'), true);
+  assert.equal(isAgentApiModelUnsupported('gemini-helium-medium'), true);
   assert.equal(isAgentApiModelUnsupported('gemini-4-neon-xhigh'), false);
   assert.equal(isAgentApiModelUnsupported('custom-preview', new Set(['custom-preview'])), true);
 

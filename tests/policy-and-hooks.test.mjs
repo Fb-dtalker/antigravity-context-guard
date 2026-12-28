@@ -132,7 +132,7 @@ test('analyzeTranscript handles keepalive, cold-refill exclusion, cross-model gu
   assert.ok(afterCmp.totalContextTokens >= 20000 && afterCmp.totalContextTokens <= 40000);
 });
 
-test('PreInvocation hooks, command-guard, config v4->v8 migration, and CLI hook scripts', () => {
+test('PreInvocation hooks, command-guard, config v4->v9 migration, and CLI hook scripts', () => {
   const tmp = mkTmpDir();
   const dataDir = path.join(tmp, 'data');
   const artDir = path.join(tmp, 'art');
@@ -188,14 +188,15 @@ test('PreInvocation hooks, command-guard, config v4->v8 migration, and CLI hook 
   assert.equal(evaluateCommandForBloat('git log -n 5 -p', { cwd: tmp, config: DEFAULT_CONFIG.logBloatGuard }).action, 'allow');
   assert.equal(evaluateCommandForBloat('dir /s C:\\Workspace', { cwd: tmp, config: DEFAULT_CONFIG.logBloatGuard }).action, 'deny');
 
-  // Config v4 -> v8 migration
+  // Config v4 -> v9 migration
   const migDir = path.join(tmp, 'mig');
   fs.mkdirSync(migDir, { recursive: true });
   fs.writeFileSync(path.join(migDir, 'config.json'), JSON.stringify({
     version: 4,
     coldRefillGuard: { enabled: true, minContextTokens: 100000 },
     highWaterGuard: { enabled: true, contextRatioThreshold: 0.80, minContextTokens: 380000 },
-    backgroundKeeper: { enabled: true, rescueHeavyWithOnePing: true },
+    backgroundKeeper: { enabled: true, useAgentApiKeepAlive: true, rescueHeavyWithOnePing: true },
+    adaptiveTtl: { enabled: true, chatNoticeEnabled: true },
     hud: { compactInstruction: '保留当前目标、硬约束、已修改文件路径与验证状态、下一步待办；丢弃冗长日志与已废弃试错。' },
     modelProfiles: [{ id: 'gemini-neon', match: 'neon|argon|helium', label: 'Gemini Neon', contextCapTokens: 512000, warnAtSec: 960, actionAtSec: 1200, expirySec: 1500, autoEnabledByDefault: true }],
   }), 'utf8');
@@ -203,6 +204,8 @@ test('PreInvocation hooks, command-guard, config v4->v8 migration, and CLI hook 
   const migrated = loadConfig(migDir);
   assert.equal(migrated.version, CONFIG_SCHEMA_VERSION);
   assert.equal(migrated.coldRefillGuard.enabled, false);
+  assert.equal(migrated.backgroundKeeper.useAgentApiKeepAlive, false);
+  assert.equal(migrated.adaptiveTtl.chatNoticeEnabled, false);
   assert.equal(migrated.hud.compactInstruction, '');
   assert.equal(migrated.highWaterGuard.contextRatioThreshold, 0.75);
   assert.equal(migrated.highWaterGuard.minContextTokens, 350000);

@@ -35,6 +35,15 @@ export function acquireSingleInstanceLock(dataDir) {
   return { acquired: true, pidPath };
 }
 
+export function readInstalledPluginVersion(pluginRoot) {
+  try {
+    const raw = fs.readFileSync(path.join(pluginRoot, 'plugin.json'), 'utf8');
+    return String(JSON.parse(raw)?.version || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 export function registerPidCleanup(lock) {
   const cleanup = () => {
     try {

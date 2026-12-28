@@ -55,6 +55,19 @@ $cfgModUrl = ([System.Uri](Join-Path $TargetRoot 'lib\infra\config.mjs')).Absolu
 node --input-type=module -e "import { ensureConfigSeeded } from '$cfgModUrl'; console.log('Config ready:', ensureConfigSeeded());"
 if ($LASTEXITCODE -ne 0) { throw 'Config seeding/migration failed.' }
 
+# Gracefully signal an already-running old hud-daemon so the host sidecar supervisor reloads the new version
+$pidFile = Join-Path $DataRoot 'hud-daemon.pid'
+if (Test-Path $pidFile) {
+    $oldPid = 0
+    if ([int]::TryParse((Get-Content $pidFile -Raw -ErrorAction SilentlyContinue).Trim(), [ref]$oldPid) -and $oldPid -gt 0) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $oldPid" -ErrorAction SilentlyContinue
+        if ($proc -and $proc.CommandLine -match 'context-guard.*hud-daemon') {
+            Stop-Process -Id $oldPid -ErrorAction SilentlyContinue
+            Write-Host "Stopped previous HUD daemon (pid=$oldPid) for sidecar reload."
+        }
+    }
+}
+
 Write-Host "`nDeployed context-guard plugin to: $TargetRoot"
 Write-Host "Persistent config & logs: $DataRoot"
 Get-ChildItem -Recurse -File $TargetRoot | Select-Object FullName, Length | Format-Table -AutoSize

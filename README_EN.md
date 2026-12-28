@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-**v2.5.1** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
+**v2.6.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
 
 > **Unattended context-cache & token-budget guard plugin for Google Antigravity.**  
 > Stop babysitting context meters or switching tabs to manually run `/compact`. Whenever you step away, **heavy sessions compact automatically while the prompt cache is still hot, light sessions stay warm silently, and background sessions are guarded automatically too.**
@@ -66,8 +66,8 @@ Context Guard never proxies your LLM API requests or transmits anything off your
 
 1. **Never Fights the User**: Shows a **5-second cancellable banner** before firing; skips if the composer has unsent text, is streaming, or has a pending interaction takeover card; filters synthetic DOM events (`isTrusted`) so only genuine keyboard/mouse activity interrupts background detours, with bounded retry cooldowns (60s after user interrupt, 5m after structural skip).
 2. **Auto-Promotes Queued `/compact` & Keep-Alive During Long Background Tasks**: When a session is waiting on a long background render/build task, Antigravity queues newly sent commands in `Queued Messages` until the background task finishes, causing hot cache expiry. Context Guard snapshots pre-existing queued rows before submitting and automatically clicks `Send Now (→)` exclusively on its own newly queued row while `!isSessionStreaming()`—executing immediately on hot cache **without interrupting the running background task or touching user-queued messages**, with duplicate-queue and takeover guards.
-3. **Orchestrator Mode Native Compatibility**: Background `< 40%` keep-alives strictly lock `--model=<activeModel>`. When an Orchestrator session pauses on an internal sub-model (such as `gemini-helium-xhigh`, absent from `agentapi --model`), Context Guard seamlessly falls back to a **1-second UI detour keep-alive**, preserving the exact UI model selector.
-4. **Customization `mtime` Shield + Adaptive TTL**: Scans `~/.gemini/config` rules/plugins `mtime` so cache misses caused by editing rules are classified as prefix changes and **never tighten TTL**. Genuine server-side early evictions show a non-blocking toast and tighten that model's TTL automatically (with one-click reset to defaults).
+3. **Same-Prefix Native UI Background Keep-Alive & Clean Interrupt Rollback**: Background `< 40%` keep-alives disable `agentapi` injection by default (`useAgentApiKeepAlive: false`, eliminating CLI-vs-UI prefix-hash mismatches that cause 0% cold refills) and route exclusively through the **1-second native UI sidebar detour**, preserving the exact UI prefix and model selector (including Orchestrator sub-models). If user activity interrupts a detour mid-typing, any partial command text is cleanly cleared before switching back.
+4. **Customization `mtime` Shield + Debounced Adaptive TTL**: Scans `~/.gemini/config` rules/plugins `mtime` so rule edits never tighten TTL. Requires ≥2 early-eviction confirmations within 24h before shrinking, unlocks keep-alive warm hits to relax shrunk profiles back to default without deadlock, and surfaces notices purely via the non-blocking HUD toast instead of cluttering chat history.
 5. **Net-Increment Budgets & `PreToolUse` Bloat Protection**: Excludes cache reads and unavoidable turn-0 cold refills to track true net work spend (`400k` soft nudge / `1M` & `60`-step hard circuit breaker). Automatically rewrites `>200KB` file/lockfile reads to `-Tail 120`, caps bare `git log -p` to `-n 10`, and blocks unbounded recursive directory dumps.
 
 ---
@@ -163,7 +163,7 @@ pwsh -File .\uninstall.ps1
 
 ## 6. Configuration & Commands
 
-Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json` (schema `v8`, auto-migrates on upgrades while preserving calibrated TTLs).
+Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json` (schema `v9`, auto-migrates on upgrades while preserving calibrated TTLs).
 
 | Section | Key Parameters | Defaults | Purpose |
 | :--- | :--- | :--- | :--- |

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const HUD_VERSION = '2.5.1';
+export const HUD_VERSION = '2.6.0';
 
 export const HUD_CLIENT_PARTS = [
   'dom.js',

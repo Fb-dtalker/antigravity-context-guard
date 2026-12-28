@@ -177,7 +177,8 @@ export function createBackgroundRunner({ dataDir, once = false, detourCooldownUn
       latestEvaluatedItems = evaluated;
       latestSummary = buildBgSummary(evaluated, { allVisibleSidebarIds, cooldownUntilByConv: detourCooldownUntil, nowMs });
       logNotInSidebarDetours(evaluated, allVisibleSidebarIds, nowMs);
-      if (allowActions && !once) await executeSilentKeepAlives(evaluated, activeCfg, nowMs);
+      const allowBgApi = activeCfg.backgroundKeeper?.useAgentApiKeepAlive === true || activeCfg.backgroundKeeper?.rescueHeavyWithOnePing === true;
+      if (allowActions && !once && allowBgApi) await executeSilentKeepAlives(evaluated, activeCfg, nowMs);
       return latestSummary;
     } catch (err) {
       logLine(`bg-keeper error: ${err?.message || err}`, dataDir);

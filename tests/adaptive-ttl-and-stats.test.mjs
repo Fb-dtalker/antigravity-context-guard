@@ -50,16 +50,30 @@ test('adaptive TTL filters prefix invalidation, shrinks early eviction to floor,
   assert.equal(rRuleEdit.kind, 'customization_prefix_invalidation');
   assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
 
-  // 3. Genuine 18m early eviction shrinks to round(1080 * 0.92)
-  const tEarly = path.join(tmp, 'early.jsonl');
-  writeJsonl(tEarly, [
+  // 3. Early-eviction debounce: 1st miss in 24h stays pending (no shrink), 2nd miss confirms & shrinks
+  const tEarly1 = path.join(tmp, 'early1.jsonl');
+  writeJsonl(tEarly1, [
     { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0).toISOString(), input_tokens: 180000, cache_read_tokens: 0, output_tokens: 500 },
     { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 1080000).toISOString(), input_tokens: 182000, cache_read_tokens: 0, output_tokens: 500 },
   ]);
-  const rEarly = evaluateAndRecordAdaptiveTtl({
-    conversationId: 'conv-early',
-    stats: analyzeTranscript(tEarly, { nowMs: t0 + 1085000 }),
+  const rPending = evaluateAndRecordAdaptiveTtl({
+    conversationId: 'conv-early-1',
+    stats: analyzeTranscript(tEarly1, { nowMs: t0 + 1085000 }),
     config: loadConfig(dataDir), dataDir, nowMs: t0 + 1085000, customizationMtimeMs: t0 - 60000,
+  });
+  assert.equal(rPending.detected, false);
+  assert.equal(rPending.kind, 'early_eviction_pending');
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
+
+  const tEarly2 = path.join(tmp, 'early2.jsonl');
+  writeJsonl(tEarly2, [
+    { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 3600000).toISOString(), input_tokens: 180000, cache_read_tokens: 0, output_tokens: 500 },
+    { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 4680000).toISOString(), input_tokens: 182000, cache_read_tokens: 0, output_tokens: 500 },
+  ]);
+  const rEarly = evaluateAndRecordAdaptiveTtl({
+    conversationId: 'conv-early-2',
+    stats: analyzeTranscript(tEarly2, { nowMs: t0 + 4685000 }),
+    config: loadConfig(dataDir), dataDir, nowMs: t0 + 4685000, customizationMtimeMs: t0 - 60000,
   });
   assert.equal(rEarly.detected, true);
   assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, Math.round(1080 * 0.92));
@@ -71,22 +85,35 @@ test('adaptive TTL filters prefix invalidation, shrinks early eviction to floor,
   assert.equal(calNeon.earlyEvictionCount, 1);
   assert.equal(getProfileCalibrationSummary('gemini-carbon', resolveModelProfile('gemini-4-carbon-high', loadConfig(dataDir)), { dataDir }).isCalibrated, false);
 
-  // 5. Three warm hits near ceiling relax expiry upward
+  // 5. Three keepalive warm hits at actionAtSec (~80%, < 85%) unlock relaxation recovery without deadlock
+  const shrunkProf = resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir));
+  const kaGapMs = (shrunkProf.actionAtSec + 5) * 1000;
   for (let i = 1; i <= 3; i++) {
     const tw = path.join(tmp, `warm-${i}.jsonl`);
     writeJsonl(tw, [
       { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0).toISOString(), input_tokens: 100000, cache_read_tokens: 0, output_tokens: 500 },
-      { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 900000).toISOString(), input_tokens: 2200, cache_read_tokens: 100000, output_tokens: 500 },
+      { step_index: 1, type: 'USER_INPUT', content: '[cache-keepalive] 仅回复 ok', created_at: new Date(t0 + kaGapMs).toISOString() },
+      { step_index: 2, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + kaGapMs + 1000).toISOString(), input_tokens: 2200, cache_read_tokens: 100000, output_tokens: 15 },
     ]);
-    evaluateAndRecordAdaptiveTtl({ conversationId: `conv-w-${i}`, stats: analyzeTranscript(tw, { nowMs: t0 + 905000 }), config: loadConfig(dataDir), dataDir, nowMs: t0 + 905000 });
+    evaluateAndRecordAdaptiveTtl({ conversationId: `conv-w-${i}`, stats: analyzeTranscript(tw, { nowMs: t0 + kaGapMs + 5000 }), config: loadConfig(dataDir), dataDir, nowMs: t0 + kaGapMs + 5000 });
   }
-  assert.ok(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec > Math.round(1080 * 0.92));
+  assert.ok(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec > shrunkProf.expirySec);
 
-  // 6. One-click reset restores default expiry & clears calibrated flag
+  // 6. One-click reset restores default expiry & clears calibrated flag (and keepalive at default never inflates > default)
   const resetRes = resetProfileCalibration('gemini-neon', { dataDir });
   assert.equal(resetRes.ok, true);
   assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
   assert.equal(getProfileCalibrationSummary('gemini-neon', resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)), { dataDir }).isCalibrated, false);
+  for (let i = 1; i <= 3; i++) {
+    const td = path.join(tmp, `def-ka-${i}.jsonl`);
+    writeJsonl(td, [
+      { step_index: 0, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0).toISOString(), input_tokens: 100000, cache_read_tokens: 0, output_tokens: 500 },
+      { step_index: 1, type: 'USER_INPUT', content: '[cache-keepalive] 仅回复 ok', created_at: new Date(t0 + 1210000).toISOString() },
+      { step_index: 2, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + 1211000).toISOString(), input_tokens: 2200, cache_read_tokens: 100000, output_tokens: 15 },
+    ]);
+    evaluateAndRecordAdaptiveTtl({ conversationId: `conv-def-${i}`, stats: analyzeTranscript(td, { nowMs: t0 + 1215000 }), config: loadConfig(dataDir), dataDir, nowMs: t0 + 1215000 });
+  }
+  assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
 });
 
 test('telemetry stats aggregation and report.mjs CLI (--json and --reset-ttl)', () => {

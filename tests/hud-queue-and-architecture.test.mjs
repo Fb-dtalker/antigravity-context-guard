@@ -188,6 +188,68 @@ test('queued /compact & keepalive auto-promote via Send Now with streaming, take
     assert.equal(env6.doc.querySelector('.cg-banner').hidden, true);
     assert.equal(env6.getSendClicks(), 0);
   } finally { env6.cleanup(); }
+
+  // 7. Detour /compact interrupted by user activity clears half-typed /compact draft before jumping back
+  const origCid = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const targetCid = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const env7 = createMockDocument({ pathname: `/c/${origCid}`, realTimers: true });
+  try {
+    const view = new MockEl('div');
+    view.setAttribute('data-testid', 'conversation-view');
+    view.setAttribute('data-cascade-id', origCid);
+    const box = new MockEl('div');
+    box.setAttribute('data-testid', 'agent-input-box');
+    const ed = new MockEl('div');
+    ed.setAttribute('data-lexical-editor', 'true');
+    box.appendChild(ed);
+    view.appendChild(box);
+    env7.bodyEl.appendChild(view);
+
+    // Sidebar rows swap active view & keep separate per-session draft text
+    const drafts = new Map([[origCid, ''], [targetCid, '']]);
+    const makeRow = (id) => {
+      const row = new MockEl('div');
+      row.setAttribute('data-testid', 'conversation-row-sidebar');
+      row.setAttribute('data-cascade-id', id);
+      row.addEventListener('click', () => {
+        const prev = view.getAttribute('data-cascade-id');
+        drafts.set(prev, ed.textContent);
+        view.setAttribute('data-cascade-id', id);
+        env7.win.location.pathname = `/c/${id}`;
+        ed.textContent = drafts.get(id) || '';
+      });
+      env7.bodyEl.appendChild(row);
+    };
+    makeRow(origCid);
+    makeRow(targetCid);
+
+    const hud7 = env7.mountHud();
+    const snap7 = makeNeonSnap(origCid, {
+      totalContextTokens: 80_000, lastPlannerAtMs: Date.now() - 60_000, idleSec: 60,
+      globalIdleBeforeDetourSec: 0.01, detourGraceSeconds: 0.05,
+      detourCompactTarget: {
+        detourKind: 'compact', conversationId: targetCid, title: 'Target',
+        model: 'gemini-4-neon-xhigh', totalContextTokens: 380_000, contextPct: 74,
+        tier: 'heavy', epochKey: `${targetCid}:1`, remainingSec: 400,
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    hud7.update(snap7);
+    await new Promise((r) => setTimeout(r, 120));
+    hud7.update(snap7);
+    // Interrupt right after detour lands on targetCid & inserts '/compact'
+    const waitDeadline = Date.now() + 1500;
+    while (Date.now() < waitDeadline && !(view.getAttribute('data-cascade-id') === targetCid && ed.textContent.includes('/compact'))) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(view.getAttribute('data-cascade-id'), targetCid);
+    assert.equal(ed.textContent.trim(), '/compact');
+    env7.doc.dispatchEvent({ type: 'pointerdown', isTrusted: true, target: env7.bodyEl });
+    await new Promise((r) => setTimeout(r, 350));
+    assert.equal(view.getAttribute('data-cascade-id'), origCid);
+    assert.equal(drafts.get(targetCid), '');
+    assert.equal(hud7.drainEvents().find((e) => e.event === 'detour_failed')?.reason, 'user-interrupted');
+  } finally { env7.cleanup(); }
 });
 
 test('architecture guardrails: strict file size ceiling, unidirectional layers, and clean IIFE assembly', () => {

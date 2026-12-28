@@ -7,7 +7,7 @@ import { loadConfig, getPluginDataDir } from '../../lib/infra/config.mjs';
 import { saveAutoPref, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
 import { buildHudStatsSummary } from '../../lib/app/stats.mjs';
 import { HUD_VERSION, assembleHudClientSource } from './bundler.mjs';
-import { logLine, acquireSingleInstanceLock, registerPidCleanup } from './runtime.mjs';
+import { logLine, acquireSingleInstanceLock, registerPidCleanup, readInstalledPluginVersion } from './runtime.mjs';
 import { getDevToolsPortFilePath, readActiveCdpPort, isEligibleAntigravityPage, listEligiblePages, MinimalCdpClient } from './cdp.mjs';
 import { selectDetourAssignmentForPages } from './detour.mjs';
 import { buildConversationSnapshot } from './snapshot.mjs';
@@ -26,6 +26,7 @@ export {
 };
 
 const __filename = fileURLToPath(import.meta.url);
+const PLUGIN_ROOT = path.resolve(path.dirname(__filename), '..', '..');
 const HUD_CLIENT_SOURCE = assembleHudClientSource();
 
 async function pollConnectedPage(page, client, cfg, { dataDir, onEvents }) {
@@ -195,6 +196,12 @@ async function runDaemon() {
   let syncInFlight = false;
   const tick = async () => {
     if (syncInFlight) return;
+    const diskVer = readInstalledPluginVersion(PLUGIN_ROOT);
+    if (diskVer && diskVer !== HUD_VERSION) {
+      logLine(`Detected plugin upgrade (v${HUD_VERSION} -> v${diskVer}); exiting for host sidecar reload.`, dataDir);
+      for (const [, c] of clients) c.close();
+      process.exit(0);
+    }
     syncInFlight = true;
     try { await syncOnce(); } catch (err) { logLine(`sync error: ${err?.message || err}`, dataDir); }
     finally { syncInFlight = false; setTimeout(tick, pollMs); }

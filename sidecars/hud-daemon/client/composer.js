@@ -42,6 +42,44 @@ function insertText(ed, text) {
   if (emit) fireEvt(ed, 'InputEvent', 'input', { bubbles: true, inputType: 'insertText', data: text });
 }
 
+function clearEditorDraftIfMatches(ed, expectedPrefixes) {
+  if (!ed) return false;
+  const cur = editorText(ed);
+  if (!cur) return false;
+  const lowCur = cur.toLowerCase();
+  const prefixes = Array.isArray(expectedPrefixes) ? expectedPrefixes : [expectedPrefixes];
+  const matched = prefixes.some((p) => {
+    const low = String(p || '').trim().toLowerCase();
+    return low && (lowCur.startsWith(low) || low.startsWith(lowCur));
+  });
+  if (!matched) return false;
+  safe(() => ed.focus?.());
+  if (isField(ed)) {
+    const proto = win['HTML' + (/^I/i.test(ed.tagName) ? 'Input' : 'TextArea') + 'Element']?.prototype;
+    const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) safe(() => setter.call(ed, ''));
+    else ed.value = '';
+    fireEvt(ed, 'InputEvent', 'input', { bubbles: true, inputType: 'deleteContentBackward', data: null });
+    return true;
+  }
+  let deleted = false;
+  safe(() => {
+    const sel = win.getSelection?.() || doc.getSelection?.();
+    if (sel?.removeAllRanges && doc.createRange) {
+      const r = doc.createRange();
+      r.selectNodeContents(ed);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+    deleted = doc.execCommand?.('delete', false) === true;
+  });
+  if (!deleted || editorText(ed).length > 0) {
+    ed.textContent = '';
+    fireEvt(ed, 'InputEvent', 'input', { bubbles: true, inputType: 'deleteContentBackward', data: null });
+  }
+  return true;
+}
+
 function clickSendOrEnter(ed) {
   const box = findMainComposerBox();
   for (const sc of [box, doc]) {
@@ -76,11 +114,12 @@ async function submitCompactCommand({ requireEmpty = true, instruction = '', exp
   const { ed, startCid } = pre;
 
   insertText(ed, '/compact');
+  const cleanupCompactDraft = () => { if (requireEmpty) clearEditorDraftIfMatches(ed, ['/compact', 'compact']); };
   let pickEl = null;
   for (let i = 0; i < 12 && !pickEl; i++) {
     await sleep(45);
     if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
-    if (shouldAbort?.()) return { ok: false, reason: 'user-interrupted' };
+    if (shouldAbort?.()) { cleanupCompactDraft(); return { ok: false, reason: 'user-interrupted' }; }
     for (const opt of qa(SLASH_SEL)) {
       if (opt.getAttribute?.('aria-disabled') === 'true') continue;
       const lblEl = qs('[data-testid="menu-option-label"]', opt);
@@ -94,7 +133,7 @@ async function submitCompactCommand({ requireEmpty = true, instruction = '', exp
   if (pickEl?.click) safe(() => pickEl.click());
   await sleep(75);
   if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
-  if (shouldAbort?.()) return { ok: false, reason: 'user-interrupted' };
+  if (shouldAbort?.()) { cleanupCompactDraft(); return { ok: false, reason: 'user-interrupted' }; }
 
   const cleanInstr = String(instruction || '').trim();
   if (cleanInstr) {
@@ -102,6 +141,7 @@ async function submitCompactCommand({ requireEmpty = true, instruction = '', exp
     insertText(ed, `${curRaw.length > 0 && !/\s$/.test(curRaw) ? ' ' : ''}${cleanInstr}`);
     await sleep(45);
     if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
+    if (shouldAbort?.()) { cleanupCompactDraft(); return { ok: false, reason: 'user-interrupted' }; }
   }
 
   const preQueuedIds = getQueuedMsgIds(findMainComposerBox());
@@ -118,7 +158,10 @@ async function submitKeepWarmPrompt(promptText, { requireEmpty = true, expectedC
   insertText(ed, promptText);
   await sleep(60);
   if (getConversationId() !== startCid) return { ok: false, reason: 'session-changed' };
-  if (shouldAbort?.()) return { ok: false, reason: 'user-interrupted' };
+  if (shouldAbort?.()) {
+    if (requireEmpty) clearEditorDraftIfMatches(ed, [promptText.slice(0, 24), '[cache-keepalive]']);
+    return { ok: false, reason: 'user-interrupted' };
+  }
 
   const preQueuedIds = getQueuedMsgIds(findMainComposerBox());
   const sendRes = clickSendOrEnter(ed);
