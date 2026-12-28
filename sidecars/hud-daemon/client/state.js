@@ -123,9 +123,9 @@ export function resolveSessionAutoMode({ cid = '', localMode = null, snapMode = 
 export function getNextAutoMode(curMode = 'on', hasCid = true) {
   const cur = normalizeAutoMode(curMode) || 'on';
   const scope = hasCid ? '本会话' : '新会话默认';
-  if (cur === 'on') return { mode: 'bg', flash: `✓ ${scope}：AUTOB ON（含后台保活）` };
-  if (cur === 'bg') return { mode: 'off', flash: `${scope}：AUTO OFF（已暂停守护）` };
-  return { mode: 'on', flash: `✓ ${scope}：AUTO ON（仅前台保活）` };
+  if (cur === 'on') return { mode: 'bg', flash: `✓ ${scope}含后台保活` };
+  if (cur === 'bg') return { mode: 'off', flash: `${scope}已暂停` };
+  return { mode: 'on', flash: `✓ ${scope}仅前台保活` };
 }
 
 export function resolveEffectiveSnapshot(snap, liveCid) {

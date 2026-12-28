@@ -214,7 +214,7 @@ test('per-session 3-state AUTO with new-session inheritance, session isolation, 
   const dataDir = mkTmpDir();
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const fresh = loadConfig(dataDir);
-  assert.equal(fresh.version, 10);
+  assert.equal(fresh.version, 11);
   assert.equal(fresh.backgroundKeeper.keepAliveUnder40, false);
   assert.equal(fresh.idleAutoCompact.backgroundDetourEnabled, false);
   fs.writeFileSync(getConfigPath(dataDir), JSON.stringify({
@@ -424,5 +424,6 @@ test('architecture guardrails: strict file size ceiling, unidirectional layers, 
   assert.doesNotMatch(src, /\.\s*title\s*=/);
   assert.match(src, /popover', 'hint'/);
   assert.match(src, /promoteNewlyQueuedCommand/);
+  assert.match(src, /\.cg-hit\s*\{[^}]*text-overflow:\s*ellipsis/);
   assert.doesNotMatch(src, /executeDetourCompact/);
 });

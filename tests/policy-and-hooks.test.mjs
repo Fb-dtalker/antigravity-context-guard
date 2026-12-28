@@ -173,9 +173,16 @@ test('PreInvocation hooks, command-guard, config v4->v10 migration, and CLI hook
     { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(now - 20000).toISOString(), input_tokens: 10000, cache_read_tokens: 380000, output_tokens: 1000 },
     { step_index: 2, type: 'USER_INPUT', content: 'next', created_at: new Date(now).toISOString() },
   ]);
-  const hw1 = handlePreInvocation({ conversationId: 'conv-hw', invocationNum: 0, transcriptPath: tHw, artifactDirectoryPath: artDir }, { nowMs: now + 1000, dataDir });
+  // High-water chat card is OFF by default (HUD bar already displays red CTX %); opt-in still fires once per epoch
+  assert.deepEqual(handlePreInvocation({ conversationId: 'conv-hw', invocationNum: 0, transcriptPath: tHw, artifactDirectoryPath: artDir }, { nowMs: now + 1000, dataDir }), {});
+  const hwOptDir = path.join(tmp, 'data-hw-on');
+  ensureConfigSeeded(hwOptDir);
+  const hwCfg = loadConfig(hwOptDir);
+  hwCfg.highWaterGuard.enabled = true;
+  fs.writeFileSync(path.join(hwOptDir, 'config.json'), JSON.stringify(hwCfg), 'utf8');
+  const hw1 = handlePreInvocation({ conversationId: 'conv-hw', invocationNum: 0, transcriptPath: tHw, artifactDirectoryPath: artDir }, { nowMs: now + 1000, dataDir: hwOptDir });
   assert.match(hw1.injectSteps[0].systemMessage.metadata.user_markdown, /高水位提醒/);
-  assert.deepEqual(handlePreInvocation({ conversationId: 'conv-hw', invocationNum: 0, transcriptPath: tHw, artifactDirectoryPath: artDir }, { nowMs: now + 5000, dataDir }), {});
+  assert.deepEqual(handlePreInvocation({ conversationId: 'conv-hw', invocationNum: 0, transcriptPath: tHw, artifactDirectoryPath: artDir }, { nowMs: now + 5000, dataDir: hwOptDir }), {});
 
   // Command guard
   const bigLog = path.join(tmp, 'huge.log');
@@ -188,7 +195,7 @@ test('PreInvocation hooks, command-guard, config v4->v10 migration, and CLI hook
   assert.equal(evaluateCommandForBloat('git log -n 5 -p', { cwd: tmp, config: DEFAULT_CONFIG.logBloatGuard }).action, 'allow');
   assert.equal(evaluateCommandForBloat('dir /s C:\\Workspace', { cwd: tmp, config: DEFAULT_CONFIG.logBloatGuard }).action, 'deny');
 
-  // Config v4 -> v10 migration
+  // Config v4 -> v11 migration
   const migDir = path.join(tmp, 'mig');
   fs.mkdirSync(migDir, { recursive: true });
   fs.writeFileSync(path.join(migDir, 'config.json'), JSON.stringify({
@@ -204,6 +211,7 @@ test('PreInvocation hooks, command-guard, config v4->v10 migration, and CLI hook
   const migrated = loadConfig(migDir);
   assert.equal(migrated.version, CONFIG_SCHEMA_VERSION);
   assert.equal(migrated.coldRefillGuard.enabled, false);
+  assert.equal(migrated.highWaterGuard.enabled, false);
   assert.equal(migrated.backgroundKeeper.useAgentApiKeepAlive, false);
   assert.equal(migrated.adaptiveTtl.chatNoticeEnabled, false);
   assert.equal(migrated.hud.compactInstruction, '');

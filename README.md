@@ -2,7 +2,7 @@
 
 简体中文 | [English](README_EN.md)
 
-**v2.8.0** · **Zero Dependencies (Node.js ≥ 22)** · **本地回环 · 无外部遥测** · **MIT License**
+**v2.8.1** · **Zero Dependencies (Node.js ≥ 22)** · **本地回环 · 无外部遥测** · **MIT License**
 
 **按会话独立三档守护 + 新会话自动继承上次选择。** 直接点击 HUD 最右侧按钮即可为**当前会话**循环切换：**`AUTO ON`（默认，仅前台保活 + 前后台压缩）→ `AUTOB ON`（同步开启本会话的非激活后台零切屏保活）→ `AUTO OFF`（暂停当前会话自动守护）**。
 - **新会话继承**：新开对话自动继承你上一次点击选择的状态类型并固定到该会话（新建空白页也可直接预设）。
@@ -144,7 +144,7 @@ npm test
 
 ### 持久化配置参数
 
-配置文件路径：`~/.gemini/antigravity/plugin_data/context-guard/config.json`（schema `v10`，升级保留已校准的 TTL）。按会话的守护档位与新会话默认继承分别保存在同目录的 `auto-prefs.json`、`bg-keepalive-prefs.json` 与 `auto-mode-default.json`。
+配置文件路径：`~/.gemini/antigravity/plugin_data/context-guard/config.json`（schema `v11`，升级保留已校准的 TTL）。按会话的守护档位与新会话默认继承分别保存在同目录的 `auto-prefs.json`、`bg-keepalive-prefs.json` 与 `auto-mode-default.json`。
 
 | 配置节 | 关键参数 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -154,7 +154,7 @@ npm test
 | `idleAutoCompact` | `backgroundDetourEnabled` | `false` | 已停用旧切窗路径 |
 | `backgroundKeeper` | `useAgentApiKeepAlive` | `false` | 不回退至 CLI |
 | `backgroundKeeper` | `rescueHeavyWithOnePing` | `false` | 严格关闭 `≥40%` 重会话保活（仅允许压轻） |
-| `highWaterGuard` | `contextRatioThreshold` / `minContextTokens` | `0.75` / `350000` | 持续高频干活高水位 0-token 提醒 |
+| `highWaterGuard` | `enabled` / `contextRatioThreshold` | `false` / `0.75` | 聊天流高水位卡片默认关闭（HUD 红条已实时提示；需弹窗可手动开启） |
 | `hud` | `maxKeepWarmPings` / `compactInstruction` | `2` / `""` | `<40%` 最多保活次数；留空 = 压完即停 |
 | `softTokenBudget` | `turnNetTokenBudget` | `400000` | 单轮真实新增净消耗软预算（不含缓存读与冷重灌） |
 | `hardCircuitBreaker` | `maxTurnNetTokens` / `maxInvocationsPerTurn` | `1000000` / `60` | 防止工具死循环的硬熔断空气开关 |

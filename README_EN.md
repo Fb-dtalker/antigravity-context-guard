@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-**v2.8.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
+**v2.8.1** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
 
 **Per-session 3-mode guard with new-session inheritance.** Click the rightmost HUD button to cycle the **current session** through three modes: **`AUTO ON`** (default: foreground keep-alive + background auto-compact) → **`AUTOB ON`** (also enables zero-switch background keep-alive for this session) → **`AUTO OFF`** (pauses auto-guard for this session).
 - **New-session inheritance**: Newly opened conversations automatically inherit your last chosen mode and pin it to their own conversation ID (you can also preset it on the New Task page).
@@ -126,7 +126,7 @@ pwsh -File .\uninstall.ps1
 
 ## Configuration & Commands
 
-Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json` (schema `v10`, auto-migrates on upgrades while preserving calibrated TTLs). Per-session modes and the new-session inheritance default are stored alongside it in `auto-prefs.json`, `bg-keepalive-prefs.json`, and `auto-mode-default.json`.
+Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json` (schema `v11`, auto-migrates on upgrades while preserving calibrated TTLs). Per-session modes and the new-session inheritance default are stored alongside it in `auto-prefs.json`, `bg-keepalive-prefs.json`, and `auto-mode-default.json`.
 
 | Section | Key Parameters | Defaults | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -136,7 +136,7 @@ Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json`
 | `idleAutoCompact` | `backgroundDetourEnabled` | `false` | Legacy window switching disabled |
 | `backgroundKeeper` | `useAgentApiKeepAlive` | `false` | No CLI fallback |
 | `backgroundKeeper` | `rescueHeavyWithOnePing` | `false` | Strictly disables keep-alive pings on `≥40%` sessions |
-| `highWaterGuard` | `contextRatioThreshold` / `minContextTokens` | `0.75` / `350000` | 0-token high-watermark reminder during active work |
+| `highWaterGuard` | `enabled` / `contextRatioThreshold` | `false` / `0.75` | In-chat high-water card off by default (HUD bar already highlights red CTX %) |
 | `hud` | `maxKeepWarmPings` / `compactInstruction` | `2` / `""` | Max `<40%` keep-alives; empty = bare stop-after-compact |
 | `softTokenBudget` | `turnNetTokenBudget` | `400000` | Per-turn net new token soft budget |
 | `hardCircuitBreaker` | `maxTurnNetTokens` / `maxInvocationsPerTurn` | `1000000` / `60` | Hard circuit breaker against runaway tool loops |
