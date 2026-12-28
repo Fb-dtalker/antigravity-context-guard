@@ -18,18 +18,35 @@ function renderStatsPanel(el, snap, { onClose, onResetProfile }) {
   const st = snap?.statsSummary || null;
   const hitRate = st?.overallCacheHitRate;
   const hitPct = hitRate != null ? Math.round(hitRate * 1000) / 10 : null;
+  const verifiedTotal = Number(st?.verifiedTotalSavedTokens ?? st?.estimatedSavedRefillTokens) || 0;
+  const cmpReduced = Number(st?.verifiedCompactReducedTokens) || 0;
+  const kaSaved = Number(st?.verifiedKeepAliveSavedTokens) || 0;
+  const cmpTotal = (Number(st?.autoCompactTotal) || 0) + (Number(st?.manualAndFocusCompactTotal) || 0);
+  const cmpVerified = Number(st?.compactsVerifiedCount) || 0;
+  const cmpPending = Number(st?.compactsPendingFollowUpCount) || 0;
+  const kaCycles = Number(st?.keepAliveCyclesCount) || 0;
+  const kaRedeemed = Number(st?.keepAliveRedeemedCount) || 0;
+  const kaExpired = Number(st?.keepAliveExpiredCount) || 0;
+  const kaCost = Number(st?.keepAliveCostTokens) || 0;
+  const cmpDetail = [
+    cmpPending > 0 ? `待续聊 ${cmpPending} 次` : '',
+    (Number(st?.autoCompactNativeCount) || 0) > 0 ? `后台 ${st.autoCompactNativeCount} 次` : '',
+  ].filter(Boolean).join(' · ') || '压后下轮实测减幅';
+  const kaDetail = [
+    `支出约 ${formatK(kaCost)}`,
+    kaExpired > 0 ? `未回归 ${kaExpired}` : '',
+  ].filter(Boolean).join(' · ');
   const cards = [
-    { k: '估算省下冷重灌', v: formatK(st?.estimatedSavedRefillTokens || 0), tone: 'ok' },
-    { k: '自动 / 手动压缩', v: `${st?.autoCompactTotal || 0} / ${st?.manualAndFocusCompactTotal || 0}`,
-      detail: st?.autoCompactNativeCount > 0 ? `后台原生 ${st.autoCompactNativeCount} 次` : '' },
-    { k: '保活护航上下文', v: `${st?.keepAliveTotal || 0} 次 · ${formatK(st?.keepAliveProtectedTokens || 0)}`, tone: 'ok' },
+    { k: '实测省重灌', v: formatK(verifiedTotal), tone: 'ok', detail: `压缩 ${formatK(cmpReduced)} + 保活 ${formatK(kaSaved)}` },
+    { k: '压缩实测减负', v: cmpTotal > 0 ? `兑现 ${cmpVerified}/${cmpTotal}` : '0 次', detail: cmpDetail },
+    { k: '保活续命兑现', v: kaCycles > 0 ? `命中 ${kaRedeemed}/${kaCycles}` : '0 次', tone: kaRedeemed > 0 ? 'ok' : '', detail: kaDetail },
   ];
   const profiles = Array.isArray(st?.modelTtlProfiles) ? st.modelTtlProfiles : [];
 
   mountChildren(
     el,
     h('div', { class: 'cg-sp-hdr' },
-      h('span', { class: 'cg-sp-title' }, `📊 近 ${st?.windowDays || 7} 天缓存战报与校准管理`),
+      h('span', { class: 'cg-sp-title' }, `📊 近 ${st?.windowDays || 7} 天实测缓存战报与校准`),
       h('button', { type: 'button', class: 'cg-toast-close', 'aria-label': '关闭战报面板', onClick: (e) => { e.preventDefault(); e.stopPropagation(); onClose(); } }, '×'),
     ),
     h('div', { class: 'cg-sp-hitbar' },
@@ -43,9 +60,10 @@ function renderStatsPanel(el, snap, { onClose, onResetProfile }) {
       cards.map((c) => h('div', { class: 'cg-sp-card' },
         h('span', { class: 'cg-sp-ck' }, c.k),
         h('span', { class: 'cg-sp-cv', 'data-tone': c.tone }, c.v),
-        c.detail && h('span', { class: 'cg-sp-muted' }, c.detail),
+        c.detail && h('span', { class: 'cg-sp-muted cg-sp-cd' }, c.detail),
       )),
     ),
+    h('div', { class: 'cg-sp-note' }, '口径：压缩按压后下轮实测上下文减幅；保活按续命回归热读扣支出；未继续对话均不计省量。'),
     snap?.hasData && (Number(snap.turnInvocations) || 0) > 0 && h('div', { class: 'cg-sp-turn' },
       h('span', null, `本轮净耗 ${formatK(snap.turnWorkNetTokens || 0)} / ${formatK(snap.turnNetTokenBudget || 400000)}`),
       h('span', null, `${snap.turnInvocations} 步 · 缓存读 ${formatK(snap.turnCacheReadTokens || 0)}`),

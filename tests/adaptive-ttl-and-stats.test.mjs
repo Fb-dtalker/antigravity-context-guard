@@ -116,37 +116,63 @@ test('adaptive TTL filters prefix invalidation, shrinks early eviction to floor,
   assert.equal(resolveModelProfile('gemini-4-neon-xhigh', loadConfig(dataDir)).expirySec, 1560);
 });
 
-test('telemetry stats aggregation and report.mjs CLI (--json and --reset-ttl)', () => {
+test('telemetry stats aggregation computes verified realized savings and report.mjs CLI (--json and --reset-ttl)', () => {
   const tmp = mkTmpDir();
   const dataDir = path.join(tmp, 'data');
-  const nowIso = new Date().toISOString();
+  const t0 = Date.now() - 3_600_000;
+  const iso = (sec) => new Date(t0 + sec * 1000).toISOString();
 
   writeJsonl(path.join(dataDir, 'telemetry.jsonl'), [
-    { ts: nowIso, model: 'gemini-4-neon-xhigh', totalContextTokens: 420000, turnWorkNetTokens: 10000, turnColdRefillTokens: 0, turnCacheReadTokens: 390000 },
-    { ts: nowIso, event: 'auto_compact_fg', conversationId: 'c1', totalContextTokens: 428000, contextPct: 84, tier: 'heavy' },
-    { ts: nowIso, event: 'auto_compact_detour', conversationId: 'c2', totalContextTokens: 328000, contextPct: 64, tier: 'moderate' },
-    { ts: nowIso, event: 'focus_compact', conversationId: 'c3', totalContextTokens: 378000, contextPct: 74, focused: true, presetId: 'task-focus' },
-    { ts: nowIso, event: 'fg_keepalive', conversationId: 'c4', totalContextTokens: 120000, contextPct: 23 },
-    { ts: nowIso, event: 'bg_keepalive_detour', conversationId: 'c6', totalContextTokens: 110000, contextPct: 21 },
-    { ts: nowIso, event: 'detour_skipped', conversationId: 'c5', reason: 'not-in-sidebar' },
+    // c1: auto_compact_fg at 428k -> resumed turn drops to 38k (verified reduction = 390k)
+    { ts: iso(0), conversationId: 'c1', model: 'gemini-4-neon-xhigh', totalContextTokens: 428000, turnInvocations: 2, turnWorkNetTokens: 10000, turnColdRefillTokens: 0, turnCacheReadTokens: 390000, cacheHitRate: 0.97 },
+    { ts: iso(300), event: 'auto_compact_fg', conversationId: 'c1', totalContextTokens: 428000, contextPct: 84, tier: 'heavy' },
+    { ts: iso(900), conversationId: 'c1', model: 'gemini-4-neon-xhigh', totalContextTokens: 38000, turnInvocations: 1, turnWorkNetTokens: 4000, turnColdRefillTokens: 34000, turnCacheReadTokens: 0, cacheHitRate: 0 },
+    // c2: auto_compact_native at 328k -> resumed turn drops to 48k (verified reduction = 280k)
+    { ts: iso(310), event: 'auto_compact_native', conversationId: 'c2', totalContextTokens: 328000, contextPct: 64, tier: 'moderate' },
+    { ts: iso(950), conversationId: 'c2', model: 'gemini-4-neon-xhigh', totalContextTokens: 48000, turnInvocations: 1, turnWorkNetTokens: 3000, turnColdRefillTokens: 45000, turnCacheReadTokens: 0, cacheHitRate: 0 },
+    // c3: focus_compact at 378k with NO follow-up turn -> pending (0 saved counted!)
+    { ts: iso(320), event: 'focus_compact', conversationId: 'c3', totalContextTokens: 378000, contextPct: 74, focused: true, presetId: 'task-focus' },
+    // c4: fg_keepalive at 120k -> keepalive self-stop (cost 2k, must be skipped) -> warm user turn (multi-step 360k cache read, capped at 120k - 2k = 118k)
+    { ts: iso(400), event: 'fg_keepalive', conversationId: 'c4', totalContextTokens: 120000, contextPct: 23 },
+    { ts: iso(405), conversationId: 'c4', model: 'gemini-4-neon-xhigh', totalContextTokens: 121000, turnInvocations: 1, turnWorkNetTokens: 2000, turnColdRefillTokens: 0, turnCacheReadTokens: 120000, cacheHitRate: 0.98, consecutiveKeepAlivePings: 1 },
+    { ts: iso(1000), conversationId: 'c4', model: 'gemini-4-neon-xhigh', totalContextTokens: 125000, turnInvocations: 3, turnWorkNetTokens: 5000, turnColdRefillTokens: 0, turnCacheReadTokens: 360000, cacheHitRate: 0.99, consecutiveKeepAlivePings: 0 },
+    // c6: bg_keepalive at 110k with NO follow-up turn -> unredeemed / expired (0 saved)
+    { ts: iso(410), event: 'bg_keepalive', conversationId: 'c6', totalContextTokens: 110000, contextPct: 21 },
+    // c7: fg_keepalive at 90k followed by a COLD miss turn -> failed / expired (0 saved)
+    { ts: iso(420), event: 'fg_keepalive', conversationId: 'c7', totalContextTokens: 90000, contextPct: 18 },
+    { ts: iso(900), conversationId: 'c7', model: 'gemini-4-neon-xhigh', totalContextTokens: 92000, turnInvocations: 1, turnWorkNetTokens: 2000, turnColdRefillTokens: 90000, turnCacheReadTokens: 0, cacheHitRate: 0, consecutiveKeepAlivePings: 0 },
+    { ts: iso(430), event: 'detour_skipped', conversationId: 'c5', reason: 'not-in-sidebar' },
   ]);
 
   const agg = computeTelemetryStats({ dataDir, days: 7 });
-  assert.equal(agg.turnsCount, 1);
+  assert.equal(agg.turnsCount, 6);
   assert.equal(agg.actions.autoCompactTotal, 2);
+  assert.equal(agg.actions.autoCompactNativeCount, 1);
   assert.equal(agg.actions.focusCompactCount, 1);
-  assert.equal(agg.actions.keepAliveTotal, 2);
-  assert.equal(agg.actions.bgKeepAliveDetourCount, 1);
+  assert.equal(agg.actions.keepAliveTotal, 3);
   assert.equal(agg.actions.detourSkippedCount, 1);
-  assert.equal(agg.savings.estimatedSavedRefillTokens, (428000 - 28000) + (328000 - 28000) + (378000 - 28000));
-  assert.equal(agg.savings.keepAliveProtectedTokens, 230000);
+  assert.equal(agg.savings.compactsVerifiedCount, 2);
+  assert.equal(agg.savings.compactsPendingFollowUpCount, 1);
+  assert.equal(agg.savings.verifiedCompactReducedTokens, 390000 + 280000);
+  assert.equal(agg.savings.keepAliveCyclesCount, 3);
+  assert.equal(agg.savings.keepAliveRedeemedCount, 1);
+  assert.equal(agg.savings.keepAliveExpiredCount, 2);
+  assert.equal(agg.savings.keepAliveCostTokens, 2000 + 2200 + 2200);
+  assert.equal(agg.savings.verifiedKeepAliveSavedTokens, 118000);
+  assert.equal(agg.savings.verifiedTotalSavedTokens, 390000 + 280000 + 118000);
+  assert.equal(agg.savings.estimatedSavedRefillTokens, 670000);
+  assert.equal(agg.savings.keepAliveProtectedTokens, 118000);
 
   const hudSum = buildHudStatsSummary({ dataDir, days: 7 });
   assert.equal(hudSum.autoCompactTotal, 2);
+  assert.equal(hudSum.verifiedTotalSavedTokens, 788000);
+  assert.equal(hudSum.compactsPendingFollowUpCount, 1);
+  assert.equal(hudSum.keepAliveRedeemedCount, 1);
   assert.equal(hudSum.modelTtlProfiles[0].id, 'gemini-neon');
 
   const reportOut = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'report.mjs'), '--json', '--data-dir', dataDir], { encoding: 'utf8' }));
   assert.equal(reportOut.actions.autoCompactTotal, 2);
+  assert.equal(reportOut.savings.verifiedTotalSavedTokens, 788000);
 
   const cliResetOut = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'report.mjs'), '--reset-ttl', 'gemini-neon', '--json', '--data-dir', dataDir], { encoding: 'utf8' }));
   assert.equal(cliResetOut.ok, true);

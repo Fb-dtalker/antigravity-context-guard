@@ -2,7 +2,7 @@
 import { isUuid } from '../../lib/core/format.mjs';
 import { appendJsonlCapped } from '../../lib/core/fs-store.mjs';
 import { getTelemetryPath, setBackgroundKeepAlive } from '../../lib/infra/config.mjs';
-import { saveKeepAliveSkip } from '../../lib/infra/brain-store.mjs';
+import { saveAutoPref, saveBgKeepAlivePref, saveLastAutoMode, saveKeepAliveSkip } from '../../lib/infra/brain-store.mjs';
 import { resetProfileCalibration } from '../../lib/infra/calibration-store.mjs';
 import { logLine } from './runtime.mjs';
 
@@ -15,6 +15,7 @@ export const ALLOWED_HUD_EVENTS = new Set([
   'reset_ttl_profile',
   'set_keepalive_skip',
   'set_background_keepalive',
+  'set_session_auto_mode',
 ]);
 
 export function recordHudFrontendEvents(
@@ -29,6 +30,19 @@ export function recordHudFrontendEvents(
     const name = String(ev?.event || '');
     if (!ALLOWED_HUD_EVENTS.has(name)) continue;
     const nowMs = Date.now();
+
+    if (name === 'set_session_auto_mode') {
+      const mode = String(ev.mode || '');
+      if (!['on', 'bg', 'off'].includes(mode)) continue;
+      const targetCid = String(ev.conversationId || '').trim();
+      if (isUuid(targetCid)) {
+        saveAutoPref(dataDir, targetCid, mode !== 'off');
+        saveBgKeepAlivePref(dataDir, targetCid, mode === 'bg');
+      }
+      if (ev.updateDefault === true) saveLastAutoMode(dataDir, mode);
+      logLine(`HUD set_session_auto_mode cid=${targetCid ? targetCid.slice(0, 8) : '-'} mode=${mode} default=${ev.updateDefault === true}`, dataDir);
+      continue;
+    }
 
     if (name === 'set_background_keepalive') {
       if (typeof ev.enabled === 'boolean') {

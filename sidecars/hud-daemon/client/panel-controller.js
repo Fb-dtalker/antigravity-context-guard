@@ -2,7 +2,7 @@
 
 function createPanelController({ getRefs, popover, getSnap, getBg, onEmit, onFlash, onManualCompact, onSkipKeepAlive }) {
   let openPanel = null;
-  let statsPanelAlign = 'left';
+  let statsPanelAlign = 'right';
   let activeToastKey = '';
   let activeToastUntil = 0;
   const dismissedNoticeKeys = loadDismissedNoticeKeys();
@@ -60,7 +60,7 @@ function createPanelController({ getRefs, popover, getSnap, getBg, onEmit, onFla
     });
   }
 
-  function toggle(name, { align = 'left' } = {}) {
+  function toggle(name, { align = 'right' } = {}) {
     popover.hide();
     openPanel = openPanel === name ? null : name;
     const snap = getSnap();
@@ -107,10 +107,10 @@ function createPanelController({ getRefs, popover, getSnap, getBg, onEmit, onFla
 
   function handleOutsideClick(target) {
     if (!openPanel) return;
-    const { bgWrapEl, cmpWrapEl, statsPanelEl, ttlEl, statsBtn } = getRefs();
+    const { bgWrapEl, cmpWrapEl, statsPanelEl, statsBtn } = getRefs();
     if (openPanel === 'bg' && !bgWrapEl?.contains?.(target)) closeAll();
     else if (openPanel === 'cmp' && !cmpWrapEl?.contains?.(target)) closeAll();
-    else if (openPanel === 'stats' && !statsPanelEl?.contains?.(target) && !ttlEl?.contains?.(target) && !statsBtn?.contains?.(target)) closeAll();
+    else if (openPanel === 'stats' && !statsPanelEl?.contains?.(target) && !statsBtn?.contains?.(target)) closeAll();
   }
 
   return {

@@ -145,5 +145,5 @@ test('HUD labels the post-compact estimate and shows the checkpoint read separat
   hudBar.querySelector('.cg-stats-btn').click();
   const panel = hudBar.querySelector('.cg-stats-panel');
   assert.equal(panel.hidden, false);
-  assert.match(panel.textContent, /自动 \/ 手动压缩3 \/ 1后台原生 2 次/);
+  assert.match(panel.textContent, /压缩实测减负兑现 0\/4后台 2 次/);
 });

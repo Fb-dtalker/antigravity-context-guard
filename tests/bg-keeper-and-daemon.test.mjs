@@ -9,7 +9,7 @@ import { getConversationViaService } from '../lib/infra/agentapi.mjs';
 import { isEligibleAntigravityPage, listEligiblePages, protectedConversationIds } from '../sidecars/hud-daemon/main.mjs';
 import { createBackgroundRunner } from '../sidecars/hud-daemon/bg-runner.mjs';
 import { getConfigPath, getTelemetryPath } from '../lib/infra/config.mjs';
-import { getTranscriptPath, saveAutoPref, saveKeepAliveSkip } from '../lib/infra/brain-store.mjs';
+import { getTranscriptPath, saveAutoPref, saveBgKeepAlivePref, saveKeepAliveSkip } from '../lib/infra/brain-store.mjs';
 import { readJsonlRecords, writeJsonAtomic } from '../lib/core/fs-store.mjs';
 import { ROOT, mkTmpDir, writeJsonl } from './helpers/fixtures.mjs';
 
@@ -33,6 +33,9 @@ const evaluate = (tokens, idleSec, overrides = {}, stats = {}) => evaluateBackgr
 
 test('background thresholds are unrounded, model-specific and independent of legacy rescue and transport flags', () => {
   assert.equal(evaluate(204799, 1200, { config: DEFAULT_CONFIG }).action, 'monitor');
+  assert.equal(evaluate(204799, 1200, { config: DEFAULT_CONFIG, bgKeepAlivePrefs: { [lightId]: true } }).action, 'keepalive');
+  assert.equal(evaluate(204799, 1200, { config: DEFAULT_CONFIG, bgKeepAlivePrefs: { [heavyId]: true } }).action, 'monitor');
+  assert.equal(evaluate(204799, 1200, { bgKeepAlivePrefs: { [lightId]: false } }).action, 'monitor');
   assert.equal(evaluate(204799, 1199).action, 'monitor');
   assert.equal(evaluate(204799, 1200).action, 'keepalive');
   assert.equal(evaluate(204800, 599).action, 'monitor');
@@ -103,7 +106,7 @@ function setup({ ids = [lightId], once, cfg = config, getConversation, canSendIn
       return result ?? { ok: true, status: 'verified', stepIndex: 10, cacheReadTokens: 95000, inputTokens: 2000 };
     },
   });
-  return { attempts, writes, runner, events: () => readJsonlRecords(getTelemetryPath(dataDir)), scan: (ids, opts) => runner.maybeScan(cfg, ids, opts) };
+  return { dataDir, attempts, writes, runner, events: () => readJsonlRecords(getTelemetryPath(dataDir)), scan: (ids, opts) => runner.maybeScan(cfg, ids, opts) };
 }
 
 test('single native action per cycle, compact priority, verified telemetry only, no fallback', async () => {
@@ -172,6 +175,7 @@ test('damaged config or preferences cannot silently re-enable a background actio
   for (const [name, contents] of [
     ['config.json', '{'], ['config.json', '{"backgroundKeeper":{"enabled":"false"}}'],
     ['auto-prefs.json', '{'], ['auto-prefs.json', JSON.stringify({ [heavyId]: 'false' })],
+    ['bg-keepalive-prefs.json', '{'], ['bg-keepalive-prefs.json', JSON.stringify({ [heavyId]: 'true' })],
     ['keepalive-skips.json', '[]'], ['keepalive-skips.json', JSON.stringify({ [heavyId]: 'invalid' })],
   ]) {
     const env = setup({
@@ -182,6 +186,19 @@ test('damaged config or preferences cannot silently re-enable a background actio
     assert.equal(env.attempts.length, 1);
     assert.equal(env.writes.length, 0);
   }
+});
+
+test('per-session bgKeepAlivePrefs enables native keepalive only for pinned AUTOB sessions', async () => {
+  const otherLightId = '33333333-3333-4333-8333-333333333333';
+  const env = setup({
+    ids: [lightId, otherLightId],
+    cfg: DEFAULT_CONFIG,
+    prepare: ({ dataDir }) => saveBgKeepAlivePref(dataDir, lightId, true),
+  });
+  // Pre-seed per-session AUTOB before scan; otherLightId stays unpinned (off under DEFAULT_CONFIG)
+  saveBgKeepAlivePref(env.dataDir, lightId, true);
+  await env.scan();
+  assert.deepEqual(env.writes.map((x) => [x.action, x.conversationId]), [['keepalive', lightId]]);
 });
 
 test('ConversationService reads top-level response with mock loopback fetch', async (t) => {

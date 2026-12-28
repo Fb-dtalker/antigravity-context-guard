@@ -1,46 +1,33 @@
 // Thin HUD lifecycle controller: coordinates state, view, panels, auto-runner, and public API.
 
-let destroyed = false;
-let latestSnap = null;
-let latestVm = null;
-let lastRenderedCid = '';
-let lastSnapshotReceivedAt = 0;
-let lastUserTypingAt = 0;
-let lastGlobalActivityAt = Date.now();
-let statusFlashText = '';
-let statusFlashUntil = 0;
-let navRenderTimer = 0;
-let navFollowTimer = 0;
+let destroyed = false, latestSnap = null, latestVm = null, lastRenderedCid = '';
+let lastSnapshotReceivedAt = 0, lastUserTypingAt = 0, lastGlobalActivityAt = Date.now();
+let statusFlashText = '', statusFlashUntil = 0, navRenderTimer = 0, navFollowTimer = 0;
 
 const pendingEvents = [];
 const keepAliveOverrides = new Map();
-let bgKeepAliveOverride = null;
+let lastAutoModeOverride = null;
 
 function emitTelemetry(event, extra = {}) {
   pendingEvents.push(buildTelemetryEvent(event, extra, { liveCid: getConversationId(), snap: getEffectiveSnap() }));
   if (pendingEvents.length > 50) pendingEvents.shift();
 }
 
-function isAutoEnabled(snap) {
-  return readAutoPref(snap?.conversationId ?? getConversationId(), snap?.profile?.autoEnabledByDefault !== false);
+function resolveCurrentAutoMode(snap = getEffectiveSnap(), liveCid = getConversationId(), nowMs = Date.now()) {
+  const cid = String(liveCid || '').trim();
+  const lastMode = resolveEffectiveLastAutoMode(snap, readLastAutoMode(), lastAutoModeOverride, nowMs);
+  const snapReady = Boolean(cid && snap && !snap.isSyncing && snap.conversationId === cid);
+  return resolveSessionAutoMode({
+    cid, localMode: readSessionAutoMode(cid), snapMode: snapReady ? snap.sessionAutoMode : null,
+    legacyMode: readLegacyAutoMode(cid), lastMode, snapReady,
+  });
 }
 
-function isBgKeepAliveOn(snap = getEffectiveSnap()) {
-  return resolveEffectiveBgKeepAlive(snap, bgKeepAliveOverride, Date.now());
-}
-
-function getEffectiveSnap() {
-  return resolveEffectiveSnapshot(latestSnap, getConversationId());
-}
-
-function getEffectiveBg(snap = getEffectiveSnap(), nowMs = Date.now()) {
-  return filterBgSummaryWithOverrides(snap?.bgSummary, keepAliveOverrides, nowMs);
-}
+const getEffectiveSnap = () => resolveEffectiveSnapshot(latestSnap, getConversationId());
+const getEffectiveBg = (snap = getEffectiveSnap(), nowMs = Date.now()) => filterBgSummaryWithOverrides(snap?.bgSummary, keepAliveOverrides, nowMs);
 
 function flashStatus(text, ms = 4200) {
-  statusFlashText = text;
-  statusFlashUntil = Date.now() + ms;
-  render();
+  statusFlashText = text; statusFlashUntil = Date.now() + ms; render();
 }
 
 function setKeepAliveSkip(cid, skipEpochMs, flashText, flashMs = 3200) {
@@ -103,8 +90,7 @@ const view = createHudView({
   getSnap: getEffectiveSnap,
   getVm: () => latestVm,
   getBg: () => getEffectiveBg(),
-  isAutoOn: isAutoEnabled,
-  isBgKeepAliveOn,
+  getAutoMode: (snap) => resolveCurrentAutoMode(snap).mode,
   actions: {
     onDismissToast: () => panels.dismissToast(),
     onTogglePanel: (name, opts) => panels.toggle(name, opts),
@@ -124,16 +110,15 @@ const view = createHudView({
     onToggleAuto: () => {
       const cid = getConversationId();
       const snap = getEffectiveSnap();
-      const curBg = isBgKeepAliveOn(snap);
-      const next = getNextAutoTransition({ hasCid: Boolean(cid), autoOn: isAutoEnabled(snap), bgKeepAlive: curBg });
-      if (cid && next.nextAutoOn !== null) {
-        writeAutoPref(cid, next.nextAutoOn);
-        if (!next.nextAutoOn) autoRunner.clearGrace();
+      const curMode = resolveCurrentAutoMode(snap, cid).mode;
+      const next = getNextAutoMode(curMode, Boolean(cid));
+      writeLastAutoMode(next.mode);
+      lastAutoModeOverride = { mode: next.mode, expiresAt: Date.now() + 8000 };
+      if (cid) {
+        writeSessionAutoMode(cid, next.mode);
+        if (next.mode === 'off') autoRunner.clearGrace();
       }
-      if (next.nextBgKeepAlive !== curBg) {
-        bgKeepAliveOverride = { enabled: next.nextBgKeepAlive, expiresAt: Date.now() + 8000 };
-        emitTelemetry('set_background_keepalive', { enabled: next.nextBgKeepAlive });
-      }
+      emitTelemetry('set_session_auto_mode', { conversationId: cid, mode: next.mode, updateDefault: true });
       flashStatus(next.flash, 2800);
     },
   },
@@ -151,14 +136,17 @@ function render() {
   }
 
   const snap = resolveEffectiveSnapshot(latestSnap, liveCid);
-  const autoOn = isAutoEnabled(snap);
-  const bgKeepAlive = isBgKeepAliveOn(snap);
+  const autoRes = resolveCurrentAutoMode(snap, liveCid, nowMs);
+  if (liveCid && (autoRes.shouldPin || autoRes.shouldAdopt)) writeSessionAutoMode(liveCid, autoRes.mode);
+  if (!lastAutoModeOverride && normalizeAutoMode(snap?.lastAutoMode)) writeLastAutoMode(snap.lastAutoMode);
+  const autoMode = autoRes.mode;
+  const autoOn = autoMode !== 'off';
   const keepAliveSkipped = resolveEffectiveKeepAliveSkipped(snap, keepAliveOverrides.get(snap?.conversationId), nowMs);
   panels.syncBgAndToast(snap, nowMs);
 
   const vm = computeHudViewModel(snap, { nowMs, lastSnapshotReceivedAt, streaming, autoOn, version: HUD_VERSION, keepAliveSkipped });
   latestVm = vm;
-  view.applyViewModel({ snap, vm, autoOn, bgKeepAlive, flashText: statusFlashUntil > nowMs ? statusFlashText : '' });
+  view.applyViewModel({ snap, vm, autoMode, flashText: statusFlashUntil > nowMs ? statusFlashText : '' });
   popover.refresh();
   autoRunner.tick({ snap, vm, nowMs, streaming, autoOn });
 }
@@ -213,6 +201,7 @@ const api = {
   getPageState() {
     const cid = getConversationId();
     const ed = findMainEditor();
+    const pinnedMode = cid ? readSessionAutoMode(cid) : null;
     return {
       conversationId: cid, hidden: Boolean(doc.hidden), streaming: isSessionStreaming(),
       editorEmpty: ed ? editorText(ed).length === 0 : false,
@@ -221,7 +210,8 @@ const api = {
       safeForBackground: !autoRunner.isBusy() && safeForBackground(cid, ed),
       visibleConversationIds: getVisibleConversationIds(),
       sidebarConversationIds: getVisibleSidebarConversationIds(),
-      autoEnabled: cid ? isAutoEnabled(latestSnap?.conversationId === cid ? latestSnap : { conversationId: cid }) : undefined,
+      autoEnabled: pinnedMode ? pinnedMode !== 'off' : undefined,
+      bgKeepAliveEnabled: pinnedMode ? pinnedMode === 'bg' : undefined,
     };
   },
   drainEvents: () => pendingEvents.splice(0, pendingEvents.length),
@@ -230,7 +220,7 @@ const api = {
     const live = getConversationId();
     const nowMs = Date.now();
     reconcileKeepAliveOverrides(keepAliveOverrides, inc, nowMs);
-    bgKeepAliveOverride = reconcileBgKeepAliveOverride(bgKeepAliveOverride, inc, nowMs);
+    lastAutoModeOverride = reconcileLastAutoModeOverride(lastAutoModeOverride, inc, nowMs);
     latestSnap = (inc && String(inc.conversationId || '').trim() !== live) ? resolveEffectiveSnapshot(inc, live) : inc;
     lastSnapshotReceivedAt = nowMs;
     render();

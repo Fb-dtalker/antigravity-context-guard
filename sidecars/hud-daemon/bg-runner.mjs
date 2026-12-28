@@ -8,7 +8,7 @@ import { evaluateBackgroundConversation, compareBackgroundPriority, buildBgSumma
 import { getConfigPath, loadConfig, getTelemetryPath } from '../../lib/infra/config.mjs';
 import { listConversationsViaService, getConversationViaService } from '../../lib/infra/agentapi.mjs';
 import { runNativeAction } from '../../lib/infra/native-action.mjs';
-import { getTranscriptPath, scanRecentBrainConversations, loadAutoPrefs, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
+import { getTranscriptPath, scanRecentBrainConversations, loadAutoPrefs, loadBgKeepAlivePrefs, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
 import { evaluateAndRecordAdaptiveTtl } from '../../lib/app/adaptive-ttl.mjs';
 import { logLine } from './runtime.mjs';
 
@@ -32,12 +32,14 @@ function readControls(dataDir, cid) {
         ('enabled' in section && typeof section.enabled !== 'boolean')) throw new Error('Invalid configuration');
   }
   const autoPrefs = readObject(path.join(dataDir, 'auto-prefs.json'), true);
+  const bgKeepAlivePrefs = readObject(path.join(dataDir, 'bg-keepalive-prefs.json'), true);
   const keepAliveSkips = readObject(path.join(dataDir, 'keepalive-skips.json'), true);
   if (cid in autoPrefs && typeof autoPrefs[cid] !== 'boolean') throw new Error('Invalid AUTO preference');
+  if (cid in bgKeepAlivePrefs && typeof bgKeepAlivePrefs[cid] !== 'boolean') throw new Error('Invalid bg keepalive preference');
   if (cid in keepAliveSkips && (!Number.isSafeInteger(keepAliveSkips[cid]) || keepAliveSkips[cid] < 0)) {
     throw new Error('Invalid keepalive preference');
   }
-  return { autoPrefs, keepAliveSkips };
+  return { autoPrefs, bgKeepAlivePrefs, keepAliveSkips };
 }
 
 function normalizeConversation(c) {
@@ -63,7 +65,11 @@ export function createBackgroundRunner({
   let actionsEnabled = false;
 
   const getSummary = () => buildBgSummary(items.filter((x) => !blocked.has(x.conversationId)), states);
-  const getPrefs = () => ({ autoPrefs: loadAutoPrefs(dataDir), keepAliveSkips: loadKeepAliveSkips(dataDir) });
+  const getPrefs = () => ({
+    autoPrefs: loadAutoPrefs(dataDir),
+    bgKeepAlivePrefs: loadBgKeepAlivePrefs(dataDir),
+    keepAliveSkips: loadKeepAliveSkips(dataDir),
+  });
 
   async function discoverCandidates(maxAgeMs, nowMs) {
     const svc = await listConversations({ pageSize: 40 });

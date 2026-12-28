@@ -1,6 +1,6 @@
 // HUD bar DOM view builder, stylesheet lifecycle, and ViewModel-to-DOM projection.
 
-function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, isBgKeepAliveOn, actions }) {
+function createHudView({ popover, getSnap, getVm, getBg, getAutoMode, actions }) {
   let hostEl = null;
   let styleEl = null;
   const refs = {};
@@ -21,10 +21,7 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, isBgKeepAlive
     refs.notchEl = h('span', { class: 'cg-notch', style: { left: '40%' } });
     const meter = h('span', { class: 'cg-meter' }, refs.ctxTxtEl, h('span', { class: 'cg-bar' }, refs.fillEl, refs.notchEl));
 
-    refs.ttlEl = h('span', {
-      class: 'cg-ttl', 'data-state': 'ok',
-      onClick: (e) => { e.preventDefault(); e.stopPropagation(); actions.onTogglePanel('stats', { align: 'left' }); },
-    }, '缓存待命');
+    refs.ttlEl = h('span', { class: 'cg-ttl', 'data-state': 'ok' }, '缓存待命');
     refs.calTagEl = h('span', { class: 'cg-cal-tag', hidden: true, tabIndex: 0 });
     refs.hitEl = h('span', { class: 'cg-hit' });
     refs.keepAliveBtn = h('button', {
@@ -57,9 +54,10 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, isBgKeepAlive
     refs.bgWrapEl = h('span', { class: 'cg-bg-wrap' }, refs.bgBadgeEl, refs.bgMenuEl);
 
     refs.statsBtn = h('button', {
-      type: 'button', class: 'cg-btn cg-stats-btn', 'aria-label': '查看近 7 天缓存节省统计与校准管理',
+      type: 'button', class: 'cg-btn cg-stats-btn', 'aria-label': '查看近 7 天实测缓存战报与校准管理',
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); actions.onTogglePanel('stats', { align: 'right' }); },
     }, '📊 战报');
+    popover.bind(refs.statsBtn, () => buildStatsBtnTipSpec(getSnap()));
 
     refs.compactBtn = h('button', {
       type: 'button', class: 'cg-btn cg-cmp-btn',
@@ -77,10 +75,10 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, isBgKeepAlive
     refs.cmpWrapEl = h('span', { class: 'cg-cmp-wrap' }, refs.compactBtn, compactCaretBtn, refs.cmpMenuEl);
 
     refs.autoBtn = h('button', {
-      type: 'button', class: 'cg-btn', 'data-auto-toggle': '1', 'aria-label': '切换自动守护档位 (AUTO ON / AUTOB ON / AUTO OFF)',
+      type: 'button', class: 'cg-btn', 'data-auto-toggle': '1', 'aria-label': '切换当前会话自动守护档位 (AUTO ON / AUTOB ON / AUTO OFF)',
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); popover.hide(); actions.onToggleAuto(); },
-    }, 'AUTO');
-    popover.bind(refs.autoBtn, () => { const cur = getSnap(); return buildAutoBtnTipSpec(cur, isAutoOn(cur), isBgKeepAliveOn(cur)); });
+    }, 'AUTO ON');
+    popover.bind(refs.autoBtn, () => { const cur = getSnap(); return buildAutoBtnTipSpec(cur, getAutoMode(cur), Boolean(getConversationId())); });
 
     refs.statsPanelEl = h('div', { class: 'cg-stats-panel', hidden: true });
 
@@ -113,13 +111,17 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, isBgKeepAlive
     return true;
   }
 
-  function applyViewModel({ snap, vm, autoOn, bgKeepAlive, flashText }) {
+  function applyViewModel({ snap, vm, autoMode, flashText }) {
     if (!hostEl) return;
     hostEl.setAttribute('data-theme', detectTheme());
     hostEl.setAttribute('data-state', vm.state);
 
-    const savedTok = Number(snap?.statsSummary?.estimatedSavedRefillTokens) || 0;
-    refs.statsBtn.textContent = savedTok > 0 ? `📊 估省 ${formatK(savedTok)}` : '📊 战报';
+    const st = snap?.statsSummary;
+    const savedTok = Number(st?.verifiedTotalSavedTokens ?? st?.estimatedSavedRefillTokens) || 0;
+    const hitRate = st?.overallCacheHitRate;
+    refs.statsBtn.textContent = savedTok > 0
+      ? `📊 实省 ${formatK(savedTok)}`
+      : (hitRate != null ? `📊 命中 ${Math.round(hitRate * 100)}%` : '📊 战报');
 
     refs.ctxTxtEl.textContent = vm.ctxLabel;
     refs.fillEl.style.width = `${vm.fillPct}%`;
@@ -143,11 +145,11 @@ function createHudView({ popover, getSnap, getVm, getBg, isAutoOn, isBgKeepAlive
 
     if (vm.suggestCompact) refs.compactBtn.setAttribute('data-suggest', '1');
     else refs.compactBtn.removeAttribute('data-suggest');
-    const autoMode = resolveAutoMode({ hasData: vm.hasData, autoOn, bgKeepAlive });
-    refs.autoBtn.setAttribute('data-on', autoMode === 'bg' ? 'bg' : (autoMode === 'on' ? '1' : '0'));
-    refs.autoBtn.setAttribute('data-auto-mode', autoMode);
-    refs.autoBtn.setAttribute('aria-pressed', autoMode === 'bg' ? 'true' : (autoMode === 'on' ? 'mixed' : 'false'));
-    refs.autoBtn.textContent = autoMode === 'bg' ? 'AUTOB ON' : (autoMode === 'on' ? 'AUTO ON' : (autoMode === 'off' ? 'AUTO OFF' : 'AUTO'));
+    const mode = normalizeAutoMode(autoMode) || 'on';
+    refs.autoBtn.setAttribute('data-on', mode === 'bg' ? 'bg' : (mode === 'on' ? '1' : '0'));
+    refs.autoBtn.setAttribute('data-auto-mode', mode);
+    refs.autoBtn.setAttribute('aria-pressed', mode === 'bg' ? 'true' : (mode === 'on' ? 'mixed' : 'false'));
+    refs.autoBtn.textContent = mode === 'bg' ? 'AUTOB ON' : (mode === 'on' ? 'AUTO ON' : 'AUTO OFF');
   }
 
   return {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isUuid } from '../../lib/core/format.mjs';
 import { loadConfig, getPluginDataDir } from '../../lib/infra/config.mjs';
-import { saveAutoPref, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
+import { saveAutoPref, saveBgKeepAlivePref, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
 import { buildHudStatsSummary } from '../../lib/app/stats.mjs';
 import { HUD_VERSION, assembleHudClientSource } from './bundler.mjs';
 import { logLine, acquireSingleInstanceLock, registerPidCleanup, readInstalledPluginVersion } from './runtime.mjs';
@@ -49,6 +49,7 @@ async function readPageEntry(page, client, cfg, { dataDir, onEvents }) {
   const routeId = String(page.url || '').match(/\/c\/([a-f\d-]+)/i)?.[1];
   if (isUuid(routeId)) visibleCids.add(routeId);
   if (isUuid(cid) && typeof state?.autoEnabled === 'boolean') saveAutoPref(dataDir, cid, state.autoEnabled);
+  if (isUuid(cid) && typeof state?.bgKeepAliveEnabled === 'boolean') saveBgKeepAlivePref(dataDir, cid, state.bgKeepAliveEnabled);
 
   return {
     client,

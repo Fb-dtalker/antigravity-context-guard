@@ -4,7 +4,7 @@ import { resolveTierCompactIdleSec, isKeepAliveSkippedForEpoch } from '../../lib
 import { analyzeTranscript } from '../../lib/domain/transcript.mjs';
 import { loadConfig, resolveModelProfile, getPluginDataDir } from '../../lib/infra/config.mjs';
 import { nativeReservation } from '../../lib/infra/native-ledger.mjs';
-import { getTranscriptPath, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
+import { getTranscriptPath, loadAutoPrefs, loadBgKeepAlivePrefs, loadLastAutoMode, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
 import {
   evaluateAndRecordAdaptiveTtl,
   getRecentEarlyEvictionNotice,
@@ -17,8 +17,21 @@ export function buildConversationSnapshot(
   config,
   { nowMs = Date.now(), bgSummary = null, statsSummary = null, keepAliveSkips = null, dataDir = getPluginDataDir() } = {},
 ) {
+  const autoPrefs = loadAutoPrefs(dataDir);
+  const bgKeepAlivePrefs = loadBgKeepAlivePrefs(dataDir);
+  const lastAutoMode = loadLastAutoMode(dataDir);
+  let sessionAutoMode = null;
+  if (isUuid(conversationId)) {
+    const hasAuto = conversationId in autoPrefs;
+    const hasBg = conversationId in bgKeepAlivePrefs;
+    if (hasAuto || hasBg) {
+      sessionAutoMode = autoPrefs[conversationId] === false ? 'off' : (bgKeepAlivePrefs[conversationId] === true ? 'bg' : 'on');
+    }
+  }
   const shared = {
-    backgroundKeepAliveEnabled: config?.backgroundKeeper?.keepAliveUnder40 === true,
+    lastAutoMode,
+    sessionAutoMode,
+    backgroundKeepAliveEnabled: sessionAutoMode === 'bg' || (sessionAutoMode === null && config?.backgroundKeeper?.keepAliveUnder40 === true),
     bgSummary,
     statsSummary,
     focusCompactPresets: Array.isArray(config?.hud?.focusCompactPresets) ? config.hud.focusCompactPresets : [],

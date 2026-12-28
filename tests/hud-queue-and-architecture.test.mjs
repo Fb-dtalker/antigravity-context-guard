@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 import { loadConfig, getConfigPath } from '../lib/infra/config.mjs';
+import { loadAutoPrefs, loadBgKeepAlivePrefs, loadLastAutoMode } from '../lib/infra/brain-store.mjs';
 import { recordHudFrontendEvents } from '../sidecars/hud-daemon/events.mjs';
 import { buildConversationSnapshot } from '../sidecars/hud-daemon/snapshot.mjs';
 import { assembleHudClientSource } from '../sidecars/hud-daemon/bundler.mjs';
@@ -209,7 +210,7 @@ test('queued /compact & keepalive auto-promote via Send Now with streaming, take
   } finally { env7.cleanup(); }
 });
 
-test('AUTO button cycles AUTO ON / AUTOB ON / AUTO OFF and persists global inactive keep-alive (including empty dashboard & v9 upgrade)', (t) => {
+test('per-session 3-state AUTO with new-session inheritance, session isolation, and single stats entry', (t) => {
   const dataDir = mkTmpDir();
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const fresh = loadConfig(dataDir);
@@ -222,69 +223,112 @@ test('AUTO button cycles AUTO ON / AUTOB ON / AUTO OFF and persists global inact
     idleAutoCompact: { backgroundDetourEnabled: true },
   }));
 
-  // 1. Empty dashboard / New Task: toggles AUTO <-> AUTOB ON directly from main HUD bar
+  const cfg = loadConfig(dataDir);
+  assert.equal(cfg.backgroundKeeper.keepAliveUnder40, false);
+  assert.equal(cfg.backgroundKeeper.useAgentApiKeepAlive, false);
+  assert.equal(cfg.idleAutoCompact.backgroundDetourEnabled, false);
+  assert.equal(cfg.hud.minKeepWarmTokens, 99999);
+
+  // 1. New Task page cycles default mode (AUTO ON -> AUTOB ON -> AUTO OFF -> AUTO ON) without mutating global config.json
   const emptyEnv = createQueuedComposerEnv({ cid: '', preUserQueued: false });
   t.after(emptyEnv.cleanup);
-  const cfg = loadConfig(dataDir);
   const makeEmptySnap = () => buildConversationSnapshot('', loadConfig(dataDir), { dataDir });
   emptyEnv.hud.update(makeEmptySnap());
   const emptyAutoBtn = emptyEnv.doc.querySelector('[data-auto-toggle]');
-  assert.equal(emptyAutoBtn.textContent, 'AUTO');
-  assert.equal(emptyAutoBtn.getAttribute('data-on'), '0');
-  for (const [enabled, label, dataOn] of [[true, 'AUTOB ON', 'bg'], [false, 'AUTO', '0']]) {
+  assert.equal(emptyAutoBtn.textContent, 'AUTO ON');
+  for (const [mode, label, dataOn] of [['bg', 'AUTOB ON', 'bg'], ['off', 'AUTO OFF', '0'], ['on', 'AUTO ON', '1']]) {
     emptyAutoBtn.click();
     const events = emptyEnv.hud.drainEvents();
     assert.equal(events.length, 1);
-    assert.equal(events[0].event, 'set_background_keepalive');
-    assert.equal(events[0].enabled, enabled);
+    assert.equal(events[0].event, 'set_session_auto_mode');
+    assert.equal(events[0].mode, mode);
+    assert.equal(events[0].updateDefault, true);
     recordHudFrontendEvents(events, cfg, { dataDir });
-    const persisted = loadConfig(dataDir);
-    assert.equal(persisted.backgroundKeeper.keepAliveUnder40, enabled);
-    assert.equal(persisted.backgroundKeeper.useAgentApiKeepAlive, false);
-    assert.equal(persisted.idleAutoCompact.backgroundDetourEnabled, false);
-    assert.equal(persisted.hud.minKeepWarmTokens, 99999);
+    assert.equal(loadLastAutoMode(dataDir), mode);
+    assert.equal(loadConfig(dataDir).backgroundKeeper.keepAliveUnder40, false);
     emptyEnv.hud.update(makeEmptySnap());
     assert.equal(emptyAutoBtn.textContent, label);
     assert.equal(emptyAutoBtn.getAttribute('data-on'), dataOn);
   }
 
-  // 2. Active conversation: 1-click cycles AUTO ON -> AUTOB ON -> AUTO OFF -> AUTO ON
-  const cid = 'eeeeeeee-5555-4555-8555-555555555555';
-  const convEnv = createQueuedComposerEnv({ cid, preUserQueued: false });
-  t.after(convEnv.cleanup);
-  const pushSnap = () => convEnv.hud.update(makeNeonSnap(cid, { backgroundKeepAliveEnabled: loadConfig(dataDir).backgroundKeeper.keepAliveUnder40 }));
-  pushSnap();
-  const autoBtn = convEnv.doc.querySelector('[data-auto-toggle]');
-  assert.equal(autoBtn.textContent, 'AUTO ON');
-  assert.equal(autoBtn.getAttribute('data-on'), '1');
+  // 2. Per-session isolation + new-session inheritance across Session A -> Session B -> Session A -> Session C
+  const cidA = 'eeeeeeee-5555-4555-8555-555555555551';
+  const cidB = 'eeeeeeee-5555-4555-8555-555555555552';
+  const cidC = 'eeeeeeee-5555-4555-8555-555555555553';
+  const env = createQueuedComposerEnv({ cid: cidA, preUserQueued: false });
+  t.after(env.cleanup);
+  const viewEl = env.doc.querySelector('[data-testid="conversation-view"]');
+  const switchTo = (cid) => {
+    env.win.location.pathname = `/c/${cid}`;
+    viewEl.setAttribute('data-cascade-id', cid);
+    viewEl.setAttribute('data-chat-drop-id', cid);
+    const base = buildConversationSnapshot(cid, loadConfig(dataDir), { dataDir });
+    env.hud.update(makeNeonSnap(cid, {
+      lastAutoMode: base.lastAutoMode,
+      sessionAutoMode: base.sessionAutoMode,
+      statsSummary: {
+        windowDays: 7, turnsCount: 12, overallCacheHitRate: 0.98, totalCacheReadTokens: 1_200_000,
+        autoCompactTotal: 2, manualAndFocusCompactTotal: 1, compactsVerifiedCount: 2, compactsPendingFollowUpCount: 1,
+        verifiedCompactReducedTokens: 520_000, keepAliveCyclesCount: 3, keepAliveRedeemedCount: 2, keepAliveExpiredCount: 1,
+        verifiedKeepAliveSavedTokens: 180_000, keepAliveCostTokens: 4_000, verifiedTotalSavedTokens: 700_000,
+        modelTtlProfiles: [],
+      },
+    }));
+  };
 
-  // Click 1: AUTO ON -> AUTOB ON (enables global inactive keepalive)
+  const autoBtn = env.doc.querySelector('[data-auto-toggle]');
+  switchTo(cidA);
+  assert.equal(autoBtn.textContent, 'AUTO ON');
+  // Click Session A: AUTO ON -> AUTOB ON (pins A=bg, updates default=bg)
   autoBtn.click();
   assert.equal(autoBtn.textContent, 'AUTOB ON');
-  assert.equal(autoBtn.getAttribute('data-on'), 'bg');
-  recordHudFrontendEvents(convEnv.hud.drainEvents(), cfg, { dataDir });
-  assert.equal(loadConfig(dataDir).backgroundKeeper.keepAliveUnder40, true);
-  pushSnap();
+  recordHudFrontendEvents(env.hud.drainEvents(), cfg, { dataDir });
+  assert.equal(loadBgKeepAlivePrefs(dataDir)[cidA], true);
+  assert.equal(loadLastAutoMode(dataDir), 'bg');
+  assert.equal(env.hud.getPageState().bgKeepAliveEnabled, true);
+
+  // Brand-new Session B inherits lastAutoMode ('bg') and pins itself to 'bg'
+  switchTo(cidB);
   assert.equal(autoBtn.textContent, 'AUTOB ON');
+  assert.equal(env.hud.getPageState().bgKeepAliveEnabled, true);
 
-  // Click 2: AUTOB ON -> AUTO OFF (pauses session auto & disables global inactive keepalive)
+  // Click Session B: AUTOB ON -> AUTO OFF (pins B=off, updates default=off)
   autoBtn.click();
   assert.equal(autoBtn.textContent, 'AUTO OFF');
-  assert.equal(autoBtn.getAttribute('data-on'), '0');
-  recordHudFrontendEvents(convEnv.hud.drainEvents(), cfg, { dataDir });
-  assert.equal(loadConfig(dataDir).backgroundKeeper.keepAliveUnder40, false);
-  pushSnap();
+  recordHudFrontendEvents(env.hud.drainEvents(), cfg, { dataDir });
+  assert.equal(loadAutoPrefs(dataDir)[cidB], false);
+  assert.equal(loadBgKeepAlivePrefs(dataDir)[cidB], false);
+  assert.equal(loadLastAutoMode(dataDir), 'off');
+
+  // Return to Session A: MUST remain AUTOB ON (unaffected by Session B's click!)
+  switchTo(cidA);
+  assert.equal(autoBtn.textContent, 'AUTOB ON');
+  assert.equal(env.hud.getPageState().autoEnabled, true);
+  assert.equal(env.hud.getPageState().bgKeepAliveEnabled, true);
+
+  // Brand-new Session C inherits latest default ('off')
+  switchTo(cidC);
   assert.equal(autoBtn.textContent, 'AUTO OFF');
+  assert.equal(env.hud.getPageState().autoEnabled, false);
 
-  // Click 3: AUTO OFF -> AUTO ON
-  autoBtn.click();
-  assert.equal(autoBtn.textContent, 'AUTO ON');
-  assert.equal(autoBtn.getAttribute('data-on'), '1');
-  assert.equal(convEnv.hud.drainEvents().length, 0);
+  // 3. Single stats entry: countdown click is no-op; right-side 📊 button opens realized-savings panel
+  const statsPanel = env.doc.querySelector('.cg-stats-panel');
+  const statsBtn = env.doc.querySelector('.cg-stats-btn');
+  assert.equal(statsBtn.textContent, '📊 实省 700k');
+  assert.equal(statsPanel.hidden, true);
+  env.doc.querySelector('.cg-ttl').click();
+  assert.equal(statsPanel.hidden, true);
+  statsBtn.click();
+  assert.equal(statsPanel.hidden, false);
+  assert.match(statsPanel.textContent, /实测省重灌/);
+  assert.match(statsPanel.textContent, /兑现 2\/3/);
+  assert.match(statsPanel.textContent, /命中 2\/3/);
+  assert.match(statsPanel.querySelector('.cg-sp-note').textContent, /未继续对话均不计省量/);
 
-  // Non-boolean guard on daemon event handler
-  recordHudFrontendEvents([{ event: 'set_background_keepalive', enabled: 'true' }], cfg, { dataDir });
-  assert.equal(loadConfig(dataDir).backgroundKeeper.keepAliveUnder40, false);
+  // Non-valid mode guard on daemon event handler
+  recordHudFrontendEvents([{ event: 'set_session_auto_mode', conversationId: cidA, mode: 'invalid', updateDefault: true }], cfg, { dataDir });
+  assert.equal(loadLastAutoMode(dataDir), 'off');
+  assert.equal(loadBgKeepAlivePrefs(dataDir)[cidA], true);
 });
 
 test('only a visible focused composer runs foreground actions and inactive page probes reject unsafe inputs', async (t) => {

@@ -36,7 +36,9 @@ function printHumanReport(st, days) {
     `绕道跳过/失败: ${st.actions.detourSkippedCount}/${st.actions.detourFailedCount}`,
   );
   console.log(
-    `非原生压缩估算省下冷重灌: ${formatK(st.savings.estimatedSavedRefillTokens)} tokens | 保活护航上下文: ${formatK(st.savings.keepAliveProtectedTokens)} tokens`,
+    `实测省下重灌总计: ${formatK(st.savings.verifiedTotalSavedTokens)} tokens` +
+    ` (压缩实测减负 ${formatK(st.savings.verifiedCompactReducedTokens)} [${st.savings.compactsVerifiedCount} 次兑现 / ${st.savings.compactsPendingFollowUpCount} 次待续]` +
+    ` + 保活续命实省 ${formatK(st.savings.verifiedKeepAliveSavedTokens)} [${st.savings.keepAliveRedeemedCount}/${st.savings.keepAliveCyclesCount} 周期兑现, 支出约 ${formatK(st.savings.keepAliveCostTokens)}])`,
   );
   console.log(
     `早冷失校准触发: ${st.actions.earlyEvictionCount} 次 | 短间隔前缀变动过滤: ${st.actions.prefixInvalidationCount} 次`,

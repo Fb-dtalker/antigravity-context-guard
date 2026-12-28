@@ -2,9 +2,11 @@
 
 [简体中文](README.md) | English
 
-**v2.7.1** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
+**v2.8.0** · **Zero Dependencies (Node.js ≥ 22)** · **100% Local Loopback** · **MIT License**
 
-**Foreground keep-alive remains available. Inactive-session keep-alive starts off.** Click the rightmost HUD button to cycle directly through three modes: **`AUTO ON`** (default: foreground keep-alive + background auto-compact) → **`AUTOB ON`** (also enables zero-switch inactive-session keep-alive globally) → **`AUTO OFF`** (pauses auto-guard for the current session). The background keep-alive setting persists across windows, and per-cycle skip still applies.
+**Per-session 3-mode guard with new-session inheritance.** Click the rightmost HUD button to cycle the **current session** through three modes: **`AUTO ON`** (default: foreground keep-alive + background auto-compact) → **`AUTOB ON`** (also enables zero-switch background keep-alive for this session) → **`AUTO OFF`** (pauses auto-guard for this session).
+- **New-session inheritance**: Newly opened conversations automatically inherit your last chosen mode and pin it to their own conversation ID (you can also preset it on the New Task page).
+- **Per-session isolation**: Once a session has its own pinned or manually changed mode, subsequent clicks in other conversations never overwrite it; per-cycle skip still applies independently.
 
 Background compaction runs independently. With AUTO enabled, eligible idle sessions receive a structured `/compact` through the host's loopback HTTP service. No sidebar clicks or window switches are needed. Both actions can consume model tokens.
 
@@ -38,21 +40,25 @@ In one tool-heavy desktop test, total input (uncached input plus cache reads) fe
 
 ![Four HUD Operating States](docs/assets/hud-states.png)
 
-| Mode | Color | Behavior (click rightmost HUD button to cycle) |
+| Mode | Color | Behavior (click rightmost HUD button to cycle for this session) |
 | :--- | :--- | :--- |
-| **`AUTO ON`** *(default)* | Green | Auto-guard active: foreground `<40%` keep-alive + zero-switch background `≥40% / ≥70%` auto-compact; **inactive-session keep-alive off** |
-| **`AUTOB ON`** | Blue highlight | Everything in `AUTO ON` **plus zero-switch inactive-session keep-alive** (persists globally across windows; New Task page toggles `AUTO ↔ AUTOB ON` directly) |
-| **`AUTO OFF`** | Muted | Pauses auto-guard for the current session and turns off inactive-session keep-alive |
+| **`AUTO ON`** *(default)* | Green | Auto-guard active for this session: foreground `<40%` keep-alive + zero-switch background `≥40% / ≥70%` auto-compact; **no background keep-alive when inactive** |
+| **`AUTOB ON`** | Blue highlight | Everything in `AUTO ON` **plus zero-switch background keep-alive when this session goes inactive** (scoped per session without toggling existing background sessions) |
+| **`AUTO OFF`** | Muted | Pauses auto-guard for this session without affecting other pinned conversations |
 
-- **Quiet Hover Discipline**: Hovering the `CTX` progress bar or hit rate never spams popups; **hovering the countdown or `AUTO` button** opens the Top-Layer `popover="hint"` glassmorphic status card (auto-adapts to dark/light themes, dismisses on `Esc`).
+- **New-Session Inheritance & Isolation**: Every click updates the default for newly opened sessions; once a conversation pins or changes its mode, later clicks in other sessions never alter it.
+- **Quiet Hover Discipline**: Hovering the `CTX` progress bar or hit rate never spams popups; **hovering the countdown or `AUTO` button** opens the Top-Layer `popover="hint"` glassmorphic status card (auto-adapts to dark/light themes, dismisses on `Esc`). The countdown is hover-only and no longer duplicates the stats panel trigger.
 - **Post-compaction estimate**: The next normal turn replaces the estimate with measured input.
 
-### Always-Visible 7-Day Savings Pill & One-Click TTL Reset Panel
+### Always-Visible 7-Day Realized-Savings Pill (Single Entry) & One-Click TTL Reset Panel
 
 ![7-Day Savings Report and Adaptive TTL Calibration Panel](docs/assets/hud-stats-panel.png)
 
-- The right-hand **`📊 估省 xx`** pill constantly surfaces estimated cold-refill tokens saved over the past 7 days.
-- Clicking it (or the countdown) opens the 7-day hit-rate summary, current-turn net spend, and per-model TTL list with one-click reset back to default profiles.
+- The right-hand **`📊 实省 xx`** button (falls back to hit rate or report label before any realized savings occur) is the **single entry point** for the 7-day report and TTL calibration panel.
+- **Honest Verified-Realized Accounting** (zero guessed constants):
+  - **Compaction Reduction**: Counted only when a normal follow-up turn actually runs (`beforeTok - afterTok`); unresumed compactions are shown as pending and add `0` to saved tokens.
+  - **Keep-Alive Redemption**: Counted only when a user returns to a warm hit after keep-alive (`min(protectedCtx, resumedCacheRead) - keepAliveCost`); unredeemed or cold-miss cycles add `0`.
+- Click the button to inspect the breakdown and one-click reset any tightened model TTL profile back to defaults.
 
 ### Background Multi-Session Guard & Focused `/compact ▾` Menu
 
@@ -120,13 +126,13 @@ pwsh -File .\uninstall.ps1
 
 ## Configuration & Commands
 
-Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json` (schema `v10`, auto-migrates on upgrades while preserving calibrated TTLs). Migration resets the three transport settings below to false. The HUD only changes keepAliveUnder40.
+Persistent config: `~/.gemini/antigravity/plugin_data/context-guard/config.json` (schema `v10`, auto-migrates on upgrades while preserving calibrated TTLs). Per-session modes and the new-session inheritance default are stored alongside it in `auto-prefs.json`, `bg-keepalive-prefs.json`, and `auto-mode-default.json`.
 
 | Section | Key Parameters | Defaults | Purpose |
 | :--- | :--- | :--- | :--- |
 | `idleAutoCompact` | `heavyRatio` / `heavyIdleSec` | `0.70` / `300s` (5m) | Heavy context idle auto bare `/compact` |
 | `idleAutoCompact` | `moderateRatio` / `moderateIdleSec` | `0.40` / `600s` (10m) | Moderate context idle auto bare `/compact` |
-| `backgroundKeeper` | `keepAliveUnder40` | `false` | Maps to **`AUTOB ON`** in the HUD; toggles zero-switch inactive-session keep-alive |
+| `backgroundKeeper` | `keepAliveUnder40` | `false` | Global fallback flag (off by default; prefer per-session **`AUTOB ON`** on the HUD) |
 | `idleAutoCompact` | `backgroundDetourEnabled` | `false` | Legacy window switching disabled |
 | `backgroundKeeper` | `useAgentApiKeepAlive` | `false` | No CLI fallback |
 | `backgroundKeeper` | `rescueHeavyWithOnePing` | `false` | Strictly disables keep-alive pings on `≥40%` sessions |

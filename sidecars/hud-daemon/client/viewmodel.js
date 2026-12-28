@@ -127,7 +127,7 @@ export function computeHudViewModel(
   const regimeTag = resolveRegimeTag({ isPostCompact, isExpired, tier, streaming, autoOn, idleCompactEnabled, compactTriggerSec, idleSec, heavyPct, notchPct, heavyMin, modMin, showKeepAliveToggle, kaSkipped, curPings, maxPings });
   const hitPct = !isPostCompact && snap.rollingCacheHitRate != null ? `命中 ${Math.round(snap.rollingCacheHitRate * 100)}%` : '';
 
-  let hoverFootText = `点击倒计时或右侧战报展开 7 天统计 · v${version}`;
+  let hoverFootText = `点击右侧战报按钮展开 7 天统计 · v${version}`;
   if (isPostCompact) hoverFootText = '占用根据固定基础值和摘要估算，下一轮生成后按实际输入刷新。';
   else if (isExpired && tier !== 'light') hoverFootText = '⚠️ 重上下文缓存已失效！换话题建议新开对话，继续原任务建议先点 /compact。';
   else if (isExpired) hoverFootText = '缓存已失效，下次发消息将重新加载上下文；如切换话题建议新开对话。';

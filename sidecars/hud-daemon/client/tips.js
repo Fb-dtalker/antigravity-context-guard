@@ -48,9 +48,10 @@ function buildMainStatusTipSpec(snap, vm) {
 
   if (st) {
     const hitTxt = st.overallCacheHitRate != null ? `命中 ${Math.round(st.overallCacheHitRate * 100)}%` : '';
+    const savedTok = Number(st.verifiedTotalSavedTokens ?? st.estimatedSavedRefillTokens) || 0;
     rows.push({
       k: `近 ${st.windowDays || 7} 天战绩`,
-      v: [`压缩 ${st.autoCompactTotal + (st.manualAndFocusCompactTotal || 0)}`, `保活 ${st.keepAliveTotal || 0}`, hitTxt, `估算节省 ${formatK(st.estimatedSavedRefillTokens || 0)}`].filter(Boolean).join(' · '),
+      v: [`压缩 ${st.autoCompactTotal + (st.manualAndFocusCompactTotal || 0)}`, `保活 ${st.keepAliveTotal || 0}`, hitTxt, `实省 ${formatK(savedTok)}`].filter(Boolean).join(' · '),
       tone: 'ok',
     });
   }
@@ -140,22 +141,42 @@ function buildToastTipSpec(snap) {
   };
 }
 
-function buildAutoBtnTipSpec(snap, autoOn, bgKeepAlive = false) {
+function buildAutoBtnTipSpec(snap, autoMode = 'on', hasCid = true) {
   const prof = snap?.profile || {};
   const heavyMin = Math.round((Number(prof.compactIdleHeavySec) || 300) / 60);
   const modMin = Math.round((Number(prof.compactIdleModerateSec) || 600) / 60);
   const modPct = Math.round((Number(snap?.autoCompactContextRatio) || 0.40) * 100);
   const heavyPct = Math.round((Number(snap?.heavyCompactContextRatio) || 0.70) * 100);
-  const pill = !autoOn ? '已暂停' : (bgKeepAlive ? '已开启 + 后台保活' : '已开启');
+  const autoOn = autoMode !== 'off';
+  const bgOn = autoMode === 'bg';
+  const pill = !autoOn ? '已暂停' : (bgOn ? '前台 + 后台保活' : '仅前台保活');
   return {
-    title: '无人值守自动守护（三档）', pill, pillTone: autoOn ? 'ok' : 'warn',
+    title: '无人值守自动守护（三档 · 按会话独立）', pill, pillTone: autoOn ? 'ok' : 'warn',
     rows: [
+      { k: '生效范围', v: hasCid ? '仅本会话独立生效（不受其他会话影响）' : '新会话默认继承此档位' },
       { k: `≥${heavyPct}% 重上下文`, v: `空闲 ${heavyMin}m 自动裸 /compact`, tone: 'danger' },
       { k: `${modPct}~${heavyPct}% 中上下文`, v: `空闲 ${modMin}m 自动裸 /compact`, tone: 'warn' },
-      { k: `<${modPct}% 轻上下文`, v: `临近失效自动保活最多 ${Number(snap?.maxKeepWarmPings) || 2} 次`, tone: 'ok' },
-      { k: '非激活后台保活', v: bgKeepAlive ? '已开启（零切屏保活）' : '已关闭（仅前台保活）', tone: bgKeepAlive ? 'cold' : '' },
+      { k: `<${modPct}% 轻上下文`, v: `临近失效保活最多 ${Number(snap?.maxKeepWarmPings) || 2} 次`, tone: 'ok' },
+      { k: '本会话后台保活', v: bgOn ? '已开启（零切屏原生保活）' : '已关闭（仅前台保活）', tone: bgOn ? 'cold' : '' },
     ],
-    foot: '点击切换：AUTO ON → AUTOB ON（含后台保活）→ AUTO OFF',
+    foot: '点击切换：AUTO ON → AUTOB ON → AUTO OFF；新会话继承上次选择，已设会话互不干扰。',
+  };
+}
+
+function buildStatsBtnTipSpec(snap) {
+  const st = snap?.statsSummary;
+  const savedTok = Number(st?.verifiedTotalSavedTokens ?? st?.estimatedSavedRefillTokens) || 0;
+  const cmpRed = Number(st?.verifiedCompactReducedTokens) || 0;
+  const kaSaved = Number(st?.verifiedKeepAliveSavedTokens) || 0;
+  return {
+    title: `近 ${st?.windowDays || 7} 天实测缓存战报`,
+    pill: savedTok > 0 ? `实省 ${formatK(savedTok)}` : '点击展开',
+    pillTone: 'ok',
+    rows: [
+      { k: '压缩实测减负', v: `${formatK(cmpRed)}（压后下轮实测差值）`, tone: cmpRed > 0 ? 'ok' : '' },
+      { k: '保活续命净省', v: `${formatK(kaSaved)}（回归热读扣支出）`, tone: kaSaved > 0 ? 'ok' : '' },
+    ],
+    foot: '点击展开详细统计与模型失效线校准管理。',
   };
 }
 

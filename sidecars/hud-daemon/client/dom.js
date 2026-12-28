@@ -19,15 +19,41 @@ const FORKED_UUID_RE = /\/forked\/[\da-f-]+\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[
 const EXACT_UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const NON_CONV_ROUTE_RE = /^\/(?:$|feeds|settings|customizations|sidecars|onboarding|chatski-connect|view|battle)(?:\/|$)/i;
 const DISMISSED_TOAST_KEY = 'agCtxGuard.dismissedNotices.v1';
+const LAST_MODE_KEY = 'agCtxGuard.lastMode.v1';
+const VALID_AUTO_MODES = new Set(['on', 'bg', 'off']);
+const sessionModeMem = new Map();
+let lastModeMem = null;
 
 const safe = (fn) => { try { return fn(); } catch { return undefined; } };
 const normalizeUuid = (v) => { const s = String(v || '').trim(); return EXACT_UUID_RE.test(s) ? s : ''; };
-const storageKey = (cid) => `agCtxGuard.auto.v2.${cid || 'global'}`;
-const readAutoPref = (cid, defaultOn = true) => {
-  const stored = cid ? safe(() => win.localStorage?.getItem(storageKey(cid))) : null;
-  return stored === '1' ? true : (stored === '0' ? false : defaultOn !== false);
+const modeStorageKey = (cid) => `agCtxGuard.mode.v3.${cid}`;
+const legacyAutoKey = (cid) => `agCtxGuard.auto.v2.${cid}`;
+const readSessionAutoMode = (cid) => {
+  if (!cid) return null;
+  const stored = safe(() => win.localStorage?.getItem(modeStorageKey(cid)));
+  if (VALID_AUTO_MODES.has(stored)) return stored;
+  return sessionModeMem.get(cid) || null;
 };
-const writeAutoPref = (cid, enabled) => { safe(() => win.localStorage?.setItem(storageKey(cid), enabled ? '1' : '0')); };
+const readLegacyAutoMode = (cid) => {
+  if (!cid) return null;
+  const legacy = safe(() => win.localStorage?.getItem(legacyAutoKey(cid)));
+  return legacy === '1' ? 'on' : (legacy === '0' ? 'off' : null);
+};
+const writeSessionAutoMode = (cid, mode) => {
+  if (!cid || !VALID_AUTO_MODES.has(mode)) return;
+  sessionModeMem.set(cid, mode);
+  safe(() => win.localStorage?.setItem(modeStorageKey(cid), mode));
+  safe(() => win.localStorage?.setItem(legacyAutoKey(cid), mode === 'off' ? '0' : '1'));
+};
+const readLastAutoMode = () => {
+  const stored = safe(() => win.localStorage?.getItem(LAST_MODE_KEY));
+  return VALID_AUTO_MODES.has(stored) ? stored : lastModeMem;
+};
+const writeLastAutoMode = (mode) => {
+  if (!VALID_AUTO_MODES.has(mode)) return;
+  lastModeMem = mode;
+  safe(() => win.localStorage?.setItem(LAST_MODE_KEY, mode));
+};
 const loadDismissedNoticeKeys = () => {
   try {
     const arr = JSON.parse(win.localStorage?.getItem(DISMISSED_TOAST_KEY) || '[]');
