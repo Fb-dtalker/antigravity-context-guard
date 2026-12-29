@@ -1,6 +1,6 @@
 // Foreground three-tier auto-execution state machine with bounded retry.
 
-function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, getTypingTs }) {
+function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, getTypingTs, getLang }) {
   let graceDeadlineMs = 0;
   let graceEpochKey = '';
   let graceActionType = '';
@@ -57,11 +57,12 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, getTypingT
       graceEpochKey = desiredKey; graceActionType = desiredType;
       graceDeadlineMs = nowMs + desiredGraceSec * 1000;
     }
+    const lang = getLang ? getLang() : 'zh';
     const leftGrace = Math.ceil((graceDeadlineMs - nowMs) / 1000);
     if (leftGrace > 0) {
       const label = desiredType === 'fg-compact'
-        ? `${leftGrace}s 后自动 /compact`
-        : `${leftGrace}s 后自动保活 (${vm.curPings + 1}/${vm.maxPings})`;
+        ? L(lang, `${leftGrace}s 后自动 /compact`, `Auto /compact in ${leftGrace}s`)
+        : L(lang, `${leftGrace}s 后自动保活 (${vm.curPings + 1}/${vm.maxPings})`, `Keep-alive in ${leftGrace}s (${vm.curPings + 1}/${vm.maxPings})`);
       onBanner(label);
       return;
     }
@@ -84,8 +85,8 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, getTypingT
           reason: res.promotedFromQueue ? 'promoted-from-queue' : '', epochKey: desiredKey,
         });
         const okMsg = runType === 'fg-compact'
-          ? (res.promotedFromQueue ? '✓ 已立即 /compact（跳过排队）' : '✓ 已自动 /compact')
-          : (res.promotedFromQueue ? `✓ 已立即保活 (${vm.curPings + 1}/${vm.maxPings})` : `✓ 已保活 (${vm.curPings + 1}/${vm.maxPings})`);
+          ? (res.promotedFromQueue ? L(lang, '✓ 已立即 /compact（跳过排队）', '✓ Sent /compact (skipped queue)') : L(lang, '✓ 已自动 /compact', '✓ Auto /compact sent'))
+          : (res.promotedFromQueue ? L(lang, `✓ 已立即保活 (${vm.curPings + 1}/${vm.maxPings})`, `✓ Keep-alive sent (${vm.curPings + 1}/${vm.maxPings})`) : L(lang, `✓ 已保活 (${vm.curPings + 1}/${vm.maxPings})`, `✓ Keep-alive (${vm.curPings + 1}/${vm.maxPings})`));
         onFlash(okMsg, 5000);
       } else {
         const stuckInQueue = res.reason === 'queued-not-sent' || res.reason === 'queued-streaming';
@@ -93,7 +94,7 @@ function createAutoRunner({ onBanner, onClearBanner, onEmit, onFlash, getTypingT
           completedEpochs.delete(desiredKey);
           localRetryAfterMs.set(desiredKey, Date.now() + 60_000);
         }
-        onFlash(stuckInQueue ? formatCompactSkipReason(res.reason) : `已跳过 (${res.reason})`, 4000);
+        onFlash(stuckInQueue ? formatCompactSkipReason(res.reason, lang) : L(lang, `已跳过 (${res.reason})`, `Skipped (${res.reason})`), 4000);
       }
     }).finally(() => { actionBusy = false; });
   }

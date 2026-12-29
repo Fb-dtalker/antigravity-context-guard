@@ -145,6 +145,7 @@ test('telemetry stats aggregation computes verified realized savings and report.
   ]);
 
   const agg = computeTelemetryStats({ dataDir, days: 7 });
+  assert.equal(agg.sessionsCount, 7);
   assert.equal(agg.turnsCount, 6);
   assert.equal(agg.actions.autoCompactTotal, 2);
   assert.equal(agg.actions.autoCompactNativeCount, 1);
@@ -164,6 +165,9 @@ test('telemetry stats aggregation computes verified realized savings and report.
   assert.equal(agg.savings.keepAliveProtectedTokens, 118000);
 
   const hudSum = buildHudStatsSummary({ dataDir, days: 7 });
+  assert.equal(hudSum.sessionsCount, 7);
+  assert.equal(hudSum.totalWorkNetTokens, 26000);
+  assert.equal(hudSum.modelBreakdown.length, 1);
   assert.equal(hudSum.autoCompactTotal, 2);
   assert.equal(hudSum.verifiedTotalSavedTokens, 788000);
   assert.equal(hudSum.compactsPendingFollowUpCount, 1);

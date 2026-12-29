@@ -48,7 +48,8 @@ test('checkpoint usage reaches Stop telemetry without counting as an ordinary ge
   assert.equal(checkpoint.totalContextTokens, 23_384);
   assert.deepEqual(checkpoint.checkpointUsage, usage);
   assert.equal(checkpoint.turnInvocations, 0);
-  assert.equal(checkpoint.rollingCacheHitRate, 91_061 / 93_208);
+  assert.equal(checkpoint.rollingCacheHitRate, null);
+  assert.equal(checkpoint.rollingCacheHitTurns, 0);
   assert.equal(checkpoint.latestGapObservation, null);
 
   handleStop({ conversationId, transcriptPath }, { nowMs: checkpointAt, dataDir });
@@ -61,7 +62,7 @@ test('checkpoint usage reaches Stop telemetry without counting as an ordinary ge
   const statsBeforeResume = computeTelemetryStats({ dataDir, nowMs: checkpointAt });
   assert.equal(statsBeforeResume.turnsCount, 1);
   assert.equal(statsBeforeResume.totalCacheReadTokens, 91_061);
-  assert.equal(statsBeforeResume.overallCacheHitRate, 0.9769);
+  assert.equal(statsBeforeResume.overallCacheHitRate, 0.977);
   assert.equal(statsBeforeResume.actions.autoCompactTotal, 1);
   assert.equal(statsBeforeResume.actions.autoCompactNativeCount, 1);
   assert.equal(statsBeforeResume.savings.estimatedSavedRefillTokens, 0);
@@ -77,7 +78,10 @@ test('checkpoint usage reaches Stop telemetry without counting as an ordinary ge
   assert.equal(resumed.isPostCompactEstimate, false);
   assert.equal(resumed.totalContextTokens, 93_014);
   assert.equal(resumed.turnInvocations, 1);
-  assert.equal(resumed.rollingCacheHitRate, 91_061 / (93_208 + 93_014));
+  assert.equal(resumed.rollingCacheHitRate, 0);
+  assert.equal(resumed.rollingCacheHitTurns, 1);
+  assert.equal(resumed.rollingCacheReadTokens, 0);
+  assert.equal(resumed.rollingCacheUncachedTokens, 93_014);
   assert.equal(resumed.latestGapObservation.hadCheckpointSince, true);
   const adaptive = evaluateAndRecordAdaptiveTtl({ conversationId, stats: resumed, config: DEFAULT_CONFIG, dataDir, nowMs: resumedAt });
   assert.equal(adaptive.kind, 'filtered-out');
@@ -85,6 +89,7 @@ test('checkpoint usage reaches Stop telemetry without counting as an ordinary ge
   handleStop({ conversationId, transcriptPath }, { nowMs: resumedAt, dataDir });
   const resumedStop = readJsonlRecords(telemetryPath).at(-1);
   assert.equal(resumedStop.turnCacheReadTokens, 0);
+  assert.equal(resumedStop.turnUncachedInput, 93_014);
   assert.equal(resumedStop.checkpointUsage, null);
   assert.equal(computeTelemetryStats({ dataDir, nowMs: resumedAt }).turnsCount, 2);
 });
@@ -133,17 +138,31 @@ test('HUD labels the post-compact estimate and shows the checkpoint read separat
   hud.update({ ...compactSnap, checkpointUsage: { ...usage, cacheReadTokens: 0 } });
   assert.match(hovercard.textContent, /压缩调用缓存读0/);
 
-  hud.update(makeNeonSnap(conversationId, { totalContextTokens: 93_014, rollingCacheHitRate: 0.49 }));
+  hud.update(makeNeonSnap(conversationId, {
+    totalContextTokens: 93_014,
+    rollingCacheHitRate: 0.49,
+    rollingCacheHitTurns: 2,
+    rollingCacheReadTokens: 91_000,
+    statsSummary: {
+      windowDays: 7, sessionsCount: 9, turnsCount: 42,
+      totalCacheReadTokens: 1_500_000_000, totalWorkNetTokens: 95_000_000, totalColdRefillTokens: 4_200_000,
+      overallCacheHitRate: 0.93, autoCompactTotal: 3, autoCompactNativeCount: 2, manualAndFocusCompactTotal: 1,
+    },
+  }));
   assert.match(hudBar.textContent, /CTX 18%/);
   assert.match(hudBar.textContent, /命中 49%/);
   assert.match(hovercard.textContent, /当前上下文93k/);
+  assert.match(hovercard.textContent, /近 2 回合命中49%（缓存读 91k）/);
+  assert.doesNotMatch(hovercard.textContent, /93%/);
   assert.doesNotMatch(hovercard.textContent, /估算|压缩调用缓存读/);
 
-  hud.update(makeNeonSnap(conversationId, {
-    statsSummary: { autoCompactTotal: 3, autoCompactNativeCount: 2, manualAndFocusCompactTotal: 1 },
-  }));
   hudBar.querySelector('.cg-stats-btn').click();
   const panel = hudBar.querySelector('.cg-stats-panel');
   assert.equal(panel.hidden, false);
-  assert.match(panel.textContent, /压缩实测减负兑现 0\/4后台 2 次/);
+  assert.match(panel.textContent, /全部会话（9 个 · 42 轮）/);
+  assert.match(panel.textContent, /缓存命中1\.50B直接复用缓存/);
+  assert.match(panel.textContent, /新增输入95\.00M正常对话增量/);
+  assert.match(panel.textContent, /失效重算4\.20M过期重新计费/);
+  assert.doesNotMatch(panel.textContent, /综合命中率|93%/);
+  assert.match(panel.textContent, /压缩生效0\/4 次后台 2/);
 });

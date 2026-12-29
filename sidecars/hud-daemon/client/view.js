@@ -1,6 +1,6 @@
 // HUD bar DOM view builder, stylesheet lifecycle, and ViewModel-to-DOM projection.
 
-function createHudView({ popover, getSnap, getVm, getBg, getAutoMode, actions }) {
+function createHudView({ popover, getSnap, getVm, getBg, getAutoMode, getLang, actions }) {
   let hostEl = null;
   let styleEl = null;
   const refs = {};
@@ -10,11 +10,11 @@ function createHudView({ popover, getSnap, getVm, getBg, getAutoMode, actions })
     refs.toastEl = h('div', { class: 'cg-toast', hidden: true },
       refs.toastTxtEl,
       h('button', {
-        type: 'button', class: 'cg-toast-close', 'aria-label': '关闭提示',
+        type: 'button', class: 'cg-toast-close', 'aria-label': 'Close notice',
         onClick: (e) => { e.preventDefault(); e.stopPropagation(); popover.hide(); actions.onDismissToast(); },
       }, '×'),
     );
-    popover.bind(refs.toastEl, () => buildToastTipSpec(getSnap()));
+    popover.bind(refs.toastEl, () => buildToastTipSpec(getSnap(), getLang()));
 
     refs.ctxTxtEl = h('span', { class: 'cg-ctx-txt' }, 'CTX --%');
     refs.fillEl = h('div', { class: 'cg-fill', style: { width: '0%' } });
@@ -29,56 +29,55 @@ function createHudView({ popover, getSnap, getVm, getBg, getAutoMode, actions })
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); popover.hide(); actions.onToggleKeepAlive(); },
     });
 
-    popover.bind(refs.keepAliveBtn, () => buildKeepAliveBtnTipSpec(getVm()));
+    popover.bind(refs.keepAliveBtn, () => buildKeepAliveBtnTipSpec(getVm(), getLang()));
     popover.bind(refs.ttlEl, () => {
       const cur = getSnap();
-      return buildMainStatusTipSpec(cur, getVm() || computeHudViewModel(cur, { version: HUD_VERSION }));
+      const lang = getLang();
+      return buildMainStatusTipSpec(cur, getVm() || computeHudViewModel(cur, { version: HUD_VERSION, lang }), lang);
     });
-    popover.bind(refs.calTagEl, () => buildCalTagTipSpec(getSnap()), { delayMs: 120 });
+    popover.bind(refs.calTagEl, () => buildCalTagTipSpec(getSnap(), getLang()), { delayMs: 120 });
 
     refs.bannerTxtEl = h('span');
-    refs.bannerEl = h('span', { class: 'cg-banner', hidden: true },
-      refs.bannerTxtEl,
-      h('button', {
-        type: 'button', class: 'cg-btn', 'data-cancel': '1',
-        onClick: (e) => { e.preventDefault(); e.stopPropagation(); actions.onCancelGrace(); },
-      }, '取消'),
-    );
+    refs.bannerCancelBtn = h('button', {
+      type: 'button', class: 'cg-btn', 'data-cancel': '1',
+      onClick: (e) => { e.preventDefault(); e.stopPropagation(); actions.onCancelGrace(); },
+    }, '取消');
+    refs.bannerEl = h('span', { class: 'cg-banner', hidden: true }, refs.bannerTxtEl, refs.bannerCancelBtn);
 
     refs.bgBadgeEl = h('button', {
       type: 'button', class: 'cg-bg-badge', hidden: true,
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); actions.onTogglePanel('bg'); },
     });
-    popover.bind(refs.bgBadgeEl, () => buildBgBadgeTipSpec(getBg()));
+    popover.bind(refs.bgBadgeEl, () => buildBgBadgeTipSpec(getBg(), getLang()));
     refs.bgMenuEl = h('div', { class: 'cg-bg-menu', hidden: true });
     refs.bgWrapEl = h('span', { class: 'cg-bg-wrap' }, refs.bgBadgeEl, refs.bgMenuEl);
 
     refs.statsBtn = h('button', {
-      type: 'button', class: 'cg-btn cg-stats-btn', 'aria-label': '查看近 7 天实测缓存战报与校准管理',
+      type: 'button', class: 'cg-btn cg-stats-btn', 'aria-label': '7-day usage and TTL calibration',
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); actions.onTogglePanel('stats', { align: 'right' }); },
     }, '📊 战报');
-    popover.bind(refs.statsBtn, () => buildStatsBtnTipSpec(getSnap()));
+    popover.bind(refs.statsBtn, () => buildStatsBtnTipSpec(getSnap(), getLang()));
 
     refs.compactBtn = h('button', {
       type: 'button', class: 'cg-btn cg-cmp-btn',
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); popover.hide(); actions.onClickCompact(); },
       onContextmenu: (e) => { e.preventDefault(); e.stopPropagation(); actions.onTogglePanel('cmp'); },
     }, '/compact');
-    popover.bind(refs.compactBtn, buildCompactBtnTipSpec);
+    popover.bind(refs.compactBtn, () => buildCompactBtnTipSpec(getLang()));
 
     const compactCaretBtn = h('button', {
-      type: 'button', class: 'cg-btn cg-cmp-caret', 'aria-label': '展开聚焦压缩选项',
+      type: 'button', class: 'cg-btn cg-cmp-caret', 'aria-label': 'Focus compact options',
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); actions.onTogglePanel('cmp'); },
     }, '▾');
-    popover.bind(compactCaretBtn, buildCompactCaretTipSpec);
+    popover.bind(compactCaretBtn, () => buildCompactCaretTipSpec(getLang()));
     refs.cmpMenuEl = h('div', { class: 'cg-cmp-menu', hidden: true });
     refs.cmpWrapEl = h('span', { class: 'cg-cmp-wrap' }, refs.compactBtn, compactCaretBtn, refs.cmpMenuEl);
 
     refs.autoBtn = h('button', {
-      type: 'button', class: 'cg-btn', 'data-auto-toggle': '1', 'aria-label': '切换当前会话自动守护档位 (AUTO ON / AUTOB ON / AUTO OFF)',
+      type: 'button', class: 'cg-btn', 'data-auto-toggle': '1', 'aria-label': 'Cycle per-session AUTO mode (AUTO ON / AUTOB ON / AUTO OFF)',
       onClick: (e) => { e.preventDefault(); e.stopPropagation(); popover.hide(); actions.onToggleAuto(); },
     }, 'AUTO ON');
-    popover.bind(refs.autoBtn, () => { const cur = getSnap(); return buildAutoBtnTipSpec(cur, getAutoMode(cur), Boolean(getConversationId())); });
+    popover.bind(refs.autoBtn, () => { const cur = getSnap(); return buildAutoBtnTipSpec(cur, getAutoMode(cur), Boolean(getConversationId()), getLang()); });
 
     refs.statsPanelEl = h('div', { class: 'cg-stats-panel', hidden: true });
 
@@ -111,17 +110,18 @@ function createHudView({ popover, getSnap, getVm, getBg, getAutoMode, actions })
     return true;
   }
 
-  function applyViewModel({ snap, vm, autoMode, flashText }) {
+  function applyViewModel({ snap, vm, autoMode, flashText, lang = 'zh' }) {
     if (!hostEl) return;
     hostEl.setAttribute('data-theme', detectTheme());
     hostEl.setAttribute('data-state', vm.state);
 
     const st = snap?.statsSummary;
     const savedTok = Number(st?.verifiedTotalSavedTokens ?? st?.estimatedSavedRefillTokens) || 0;
-    const hitRate = st?.overallCacheHitRate;
+    const hit = resolveSessionHitMetric(snap);
     refs.statsBtn.textContent = savedTok > 0
-      ? `📊 实省 ${formatK(savedTok)}`
-      : (hitRate != null ? `📊 命中 ${Math.round(hitRate * 100)}%` : '📊 战报');
+      ? L(lang, `📊 实省 ${formatK(savedTok)}`, `📊 Saved ${formatK(savedTok)}`)
+      : (hit.pct != null ? L(lang, `📊 命中 ${hit.pct}%`, `📊 Hit ${hit.pct}%`) : L(lang, '📊 战报', '📊 Stats'));
+    if (refs.bannerCancelBtn) refs.bannerCancelBtn.textContent = L(lang, '取消', 'Cancel');
 
     refs.ctxTxtEl.textContent = vm.ctxLabel;
     refs.fillEl.style.width = `${vm.fillPct}%`;
@@ -141,7 +141,7 @@ function createHudView({ popover, getSnap, getVm, getBg, getAutoMode, actions })
     }
 
     refs.calTagEl.hidden = !(vm.hasData && snap?.profile?.calibration?.isCalibrated);
-    if (!refs.calTagEl.hidden) refs.calTagEl.textContent = '实测';
+    if (!refs.calTagEl.hidden) refs.calTagEl.textContent = L(lang, '实测', 'Cal');
 
     if (vm.suggestCompact) refs.compactBtn.setAttribute('data-suggest', '1');
     else refs.compactBtn.removeAttribute('data-suggest');

@@ -6,7 +6,7 @@ import { isUuid } from '../../lib/core/format.mjs';
 import { loadConfig, getPluginDataDir } from '../../lib/infra/config.mjs';
 import { saveAutoPref, saveBgKeepAlivePref, loadKeepAliveSkips } from '../../lib/infra/brain-store.mjs';
 import { buildHudStatsSummary } from '../../lib/app/stats.mjs';
-import { HUD_VERSION, assembleHudClientSource } from './bundler.mjs';
+import { HUD_VERSION, HUD_BUILD_SIG, assembleHudClientSource } from './bundler.mjs';
 import { logLine, acquireSingleInstanceLock, registerPidCleanup, readInstalledPluginVersion } from './runtime.mjs';
 import { getDevToolsPortFilePath, readActiveCdpPort, isEligibleAntigravityPage, listEligiblePages, MinimalCdpClient } from './cdp.mjs';
 import { buildConversationSnapshot } from './snapshot.mjs';
@@ -28,10 +28,10 @@ const PLUGIN_ROOT = path.resolve(path.dirname(__filename), '..', '..');
 const HUD_CLIENT_SOURCE = assembleHudClientSource();
 
 async function pollConnectedPage(page, client, cfg, { dataDir, onEvents }) {
-  const curVer = await client.evalValue('window.__agCtxGuardVersion || ""');
-  if (curVer !== HUD_VERSION) {
+  const curBuild = await client.evalValue('window.__agCtxGuardBuild || ""');
+  if (curBuild !== HUD_BUILD_SIG) {
     await client.send('Runtime.evaluate', { expression: HUD_CLIENT_SOURCE, returnByValue: false });
-    logLine(`Injected HUD v${HUD_VERSION} into page "${page.title}"`, dataDir);
+    logLine(`Injected HUD v${HUD_VERSION} (${HUD_BUILD_SIG}) into page "${page.title}"`, dataDir);
   }
   return readPageEntry(page, client, cfg, { dataDir, onEvents });
 }

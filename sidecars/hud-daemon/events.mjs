@@ -1,7 +1,7 @@
 // Processes drained frontend HUD telemetry & control commands (keepalive preferences and TTL reset).
 import { isUuid } from '../../lib/core/format.mjs';
 import { appendJsonlCapped } from '../../lib/core/fs-store.mjs';
-import { getTelemetryPath, setBackgroundKeepAlive } from '../../lib/infra/config.mjs';
+import { getTelemetryPath, setBackgroundKeepAlive, setHudLanguage } from '../../lib/infra/config.mjs';
 import { saveAutoPref, saveBgKeepAlivePref, saveLastAutoMode, saveKeepAliveSkip } from '../../lib/infra/brain-store.mjs';
 import { resetProfileCalibration } from '../../lib/infra/calibration-store.mjs';
 import { logLine } from './runtime.mjs';
@@ -16,6 +16,7 @@ export const ALLOWED_HUD_EVENTS = new Set([
   'set_keepalive_skip',
   'set_background_keepalive',
   'set_session_auto_mode',
+  'set_hud_language',
 ]);
 
 export function recordHudFrontendEvents(
@@ -41,6 +42,15 @@ export function recordHudFrontendEvents(
       }
       if (ev.updateDefault === true) saveLastAutoMode(dataDir, mode);
       logLine(`HUD set_session_auto_mode cid=${targetCid ? targetCid.slice(0, 8) : '-'} mode=${mode} default=${ev.updateDefault === true}`, dataDir);
+      continue;
+    }
+
+    if (name === 'set_hud_language') {
+      const lang = String(ev.language || '').trim().toLowerCase();
+      if (['auto', 'zh', 'en'].includes(lang)) {
+        const saved = setHudLanguage(dataDir, lang);
+        logLine(`HUD set_hud_language lang=${lang} saved=${saved}`, dataDir);
+      }
       continue;
     }
 

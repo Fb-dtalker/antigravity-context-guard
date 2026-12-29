@@ -9,6 +9,7 @@ import { loadAutoPrefs, loadBgKeepAlivePrefs, loadLastAutoMode } from '../lib/in
 import { recordHudFrontendEvents } from '../sidecars/hud-daemon/events.mjs';
 import { buildConversationSnapshot } from '../sidecars/hud-daemon/snapshot.mjs';
 import { assembleHudClientSource } from '../sidecars/hud-daemon/bundler.mjs';
+import { detectHudLocale, probeUiChromeLocale } from '../sidecars/hud-daemon/client/i18n.js';
 import { MockEl, createMockDocument } from './helpers/mock-dom.mjs';
 import { ROOT, makeNeonSnap, mkTmpDir } from './helpers/fixtures.mjs';
 
@@ -267,7 +268,9 @@ test('per-session 3-state AUTO with new-session inheritance, session isolation, 
       lastAutoMode: base.lastAutoMode,
       sessionAutoMode: base.sessionAutoMode,
       statsSummary: {
-        windowDays: 7, turnsCount: 12, overallCacheHitRate: 0.98, totalCacheReadTokens: 1_200_000,
+        windowDays: 7, sessionsCount: 5, turnsCount: 12, overallCacheHitRate: 0.98,
+        totalCacheReadTokens: 1_200_000, totalUncachedInputTokens: 255_000, totalWorkNetTokens: 210_000, totalColdRefillTokens: 45_000,
+        modelBreakdown: [{ model: 'gemini-4-neon-xhigh', turns: 12, cacheReadTokens: 1_200_000, workNetTokens: 210_000, coldRefillTokens: 45_000 }],
         autoCompactTotal: 2, manualAndFocusCompactTotal: 1, compactsVerifiedCount: 2, compactsPendingFollowUpCount: 1,
         verifiedCompactReducedTokens: 520_000, keepAliveCyclesCount: 3, keepAliveRedeemedCount: 2, keepAliveExpiredCount: 1,
         verifiedKeepAliveSavedTokens: 180_000, keepAliveCostTokens: 4_000, verifiedTotalSavedTokens: 700_000,
@@ -320,10 +323,46 @@ test('per-session 3-state AUTO with new-session inheritance, session isolation, 
   assert.equal(statsPanel.hidden, true);
   statsBtn.click();
   assert.equal(statsPanel.hidden, false);
-  assert.match(statsPanel.textContent, /实测省重灌/);
-  assert.match(statsPanel.textContent, /兑现 2\/3/);
-  assert.match(statsPanel.textContent, /命中 2\/3/);
-  assert.match(statsPanel.querySelector('.cg-sp-note').textContent, /未继续对话均不计省量/);
+  assert.match(statsPanel.textContent, /全部会话（5 个 · 12 轮）/);
+  assert.match(statsPanel.textContent, /缓存命中1\.20M直接复用缓存/);
+  assert.match(statsPanel.textContent, /gemini-4-neon-xhigh/);
+  assert.match(statsPanel.textContent, /实测已省/);
+  assert.match(statsPanel.textContent, /压缩生效2\/3 次/);
+  assert.match(statsPanel.textContent, /保活生效2\/3 次/);
+  assert.match(statsPanel.querySelector('.cg-sp-note').textContent, /压缩后继续聊/);
+
+  // 4. Bilingual EN/ZH auto-detection (including Lexical sibling placeholder on <html lang="en">) & live one-click toggle
+  assert.equal(detectHudLocale('auto', { navLang: 'en-US' }), 'en');
+  assert.equal(detectHudLocale('auto', { navLang: 'en-US', composerPlaceholder: '描述任务或提出问题' }), 'zh');
+  assert.equal(detectHudLocale('auto', { navLang: 'zh-CN', composerPlaceholder: 'Describe a task or ask a question' }), 'en');
+  assert.equal(detectHudLocale('en', { navLang: 'zh-CN' }), 'en');
+  const lexBox = new MockEl('div');
+  const lexEd = new MockEl('div');
+  lexEd.textContent = 'user typed English';
+  const lexPh = new MockEl('div');
+  lexPh.textContent = '描述任务或提出问题';
+  lexBox.appendChild(lexEd);
+  lexBox.appendChild(lexPh);
+  assert.equal(probeUiChromeLocale(null, lexBox, lexEd), 'zh');
+  lexPh.textContent = 'Describe a task or ask a question';
+  assert.equal(probeUiChromeLocale(null, lexBox, lexEd), 'en');
+  const langBtn = statsPanel.querySelector('.cg-sp-lang-btn');
+  assert.equal(langBtn.textContent, 'EN');
+  langBtn.click();
+  const langEvents = env.hud.drainEvents();
+  assert.equal(langEvents[0].event, 'set_hud_language');
+  assert.equal(langEvents[0].language, 'en');
+  recordHudFrontendEvents(langEvents, cfg, { dataDir });
+  assert.equal(loadConfig(dataDir).hud.language, 'en');
+  assert.equal(statsBtn.textContent, '📊 Saved 700k');
+  assert.match(statsPanel.textContent, /7-Day Usage & Savings/);
+  assert.match(statsPanel.textContent, /All chats \(5 chats · 12 turns\)/);
+  assert.match(statsPanel.textContent, /Cache Hit1\.20MReused cache/);
+  assert.equal(statsPanel.querySelector('.cg-sp-lang-btn').textContent, '中');
+  statsPanel.querySelector('.cg-sp-lang-btn').click();
+  recordHudFrontendEvents(env.hud.drainEvents(), cfg, { dataDir });
+  assert.equal(loadConfig(dataDir).hud.language, 'zh');
+  assert.equal(statsBtn.textContent, '📊 实省 700k');
 
   // Non-valid mode guard on daemon event handler
   recordHudFrontendEvents([{ event: 'set_session_auto_mode', conversationId: cidA, mode: 'invalid', updateDefault: true }], cfg, { dataDir });

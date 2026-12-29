@@ -12,9 +12,20 @@ export function formatMMSS(sec) {
 
 export function formatK(n) {
   const num = Number(n) || 0;
+  if (num >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(2)}B`;
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
   if (num >= 1_000) return `${Math.round(num / 1_000)}k`;
   return String(Math.round(num));
+}
+
+export function resolveSessionHitMetric(snap) {
+  const isPostCompact = Boolean(snap?.isPostCompactEstimate);
+  const raw = !isPostCompact && snap?.rollingCacheHitRate != null ? Number(snap.rollingCacheHitRate) : null;
+  const pct = raw != null && Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw * 100))) : null;
+  const turns = Math.max(0, Math.floor(Number(snap?.rollingCacheHitTurns) || 0));
+  const cacheReadTokens = Math.max(0, Number(snap?.rollingCacheReadTokens) || 0);
+  const uncachedTokens = Math.max(0, Number(snap?.rollingCacheUncachedTokens) || 0);
+  return { pct, turns, cacheReadTokens, uncachedTokens, isPostCompact };
 }
 
 export function buildTelemetryEvent(event, extra = {}, { liveCid = '', snap = null } = {}) {
@@ -41,6 +52,7 @@ export function buildTelemetryEvent(event, extra = {}, { liveCid = '', snap = nu
     if (mode) row.mode = mode;
     if (typeof extra.updateDefault === 'boolean') row.updateDefault = extra.updateDefault;
   }
+  if (event === 'set_hud_language' && typeof extra.language === 'string') row.language = extra.language;
   if (extra.skipEpochMs !== undefined) row.skipEpochMs = Math.max(0, Math.floor(Number(extra.skipEpochMs) || 0));
   return row;
 }
@@ -120,8 +132,14 @@ export function resolveSessionAutoMode({ cid = '', localMode = null, snapMode = 
   return { mode: fallback, shouldPin: Boolean(snapReady), shouldAdopt: false };
 }
 
-export function getNextAutoMode(curMode = 'on', hasCid = true) {
+export function getNextAutoMode(curMode = 'on', hasCid = true, lang = 'zh') {
   const cur = normalizeAutoMode(curMode) || 'on';
+  if (lang === 'en') {
+    const scope = hasCid ? 'Chat' : 'Default';
+    if (cur === 'on') return { mode: 'bg', flash: `✓ ${scope}: +BG keep-alive` };
+    if (cur === 'bg') return { mode: 'off', flash: `${scope}: paused` };
+    return { mode: 'on', flash: `✓ ${scope}: FG keep-alive` };
+  }
   const scope = hasCid ? '本会话' : '新会话默认';
   if (cur === 'on') return { mode: 'bg', flash: `✓ ${scope}含后台保活` };
   if (cur === 'bg') return { mode: 'off', flash: `${scope}已暂停` };
@@ -136,6 +154,7 @@ export function resolveEffectiveSnapshot(snap, liveCid) {
     hasData: false,
     conversationId: curCid,
     isSyncing: Boolean(curCid),
+    hudLanguage: snap.hudLanguage || 'auto',
     bgSummary: snap.bgSummary || null,
     statsSummary: snap.statsSummary || null,
     focusCompactPresets: Array.isArray(snap.focusCompactPresets) ? snap.focusCompactPresets : [],

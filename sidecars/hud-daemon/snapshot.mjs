@@ -29,6 +29,7 @@ export function buildConversationSnapshot(
     }
   }
   const shared = {
+    hudLanguage: String(config?.hud?.language || 'auto'),
     lastAutoMode,
     sessionAutoMode,
     backgroundKeepAliveEnabled: sessionAutoMode === 'bg' || (sessionAutoMode === null && config?.backgroundKeeper?.keepAliveUnder40 === true),
@@ -40,7 +41,7 @@ export function buildConversationSnapshot(
   if (!isUuid(conversationId)) {
     return { hasData: false, conversationId: conversationId || '', ...shared };
   }
-  const stats = analyzeTranscript(getTranscriptPath(conversationId), { nowMs, maxBytes: 256 * 1024 });
+  const stats = analyzeTranscript(getTranscriptPath(conversationId), { nowMs, maxBytes: 512 * 1024 });
   if (!stats.exists || stats.lastPlannerStepIndex < 0) {
     return { hasData: false, conversationId, ...shared };
   }
@@ -94,6 +95,9 @@ export function buildConversationSnapshot(
     lastPlannerAtMs: stats.lastPlannerAtMs,
     idleSec: stats.idleSec,
     rollingCacheHitRate: stats.rollingCacheHitRate,
+    rollingCacheHitTurns: stats.rollingCacheHitTurns || 0,
+    rollingCacheReadTokens: stats.rollingCacheReadTokens || 0,
+    rollingCacheUncachedTokens: stats.rollingCacheUncachedTokens || 0,
     consecutiveKeepAlivePings: stats.consecutiveKeepAlivePings,
     keepAliveSkippedEpochMs,
     idleAutoCompactEnabled: effIdleCfg.enabled !== false,

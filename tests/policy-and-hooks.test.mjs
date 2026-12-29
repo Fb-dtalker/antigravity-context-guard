@@ -128,7 +128,32 @@ test('analyzeTranscript handles keepalive, cold-refill exclusion, cross-model gu
   const afterCmp = analyzeTranscript(tPath, { nowMs: t0 + 625000 });
   assert.equal(afterCmp.isPostCompactEstimate, true);
   assert.equal(afterCmp.idleSec, 10);
+  assert.equal(afterCmp.rollingCacheHitRate, null);
+  assert.equal(afterCmp.rollingCacheHitTurns, 0);
   assert.ok(afterCmp.totalContextTokens >= 20000 && afterCmp.totalContextTokens <= 40000);
+
+  // Rolling 5-turn pure-input hit window: drops turn 1 when 6 turns exist & excludes output_tokens
+  const sixTurns = [];
+  let idx = 0;
+  for (let turn = 1; turn <= 6; turn++) {
+    sixTurns.push({ step_index: idx++, type: 'USER_INPUT', content: `turn-${turn}`, created_at: new Date(t0 + turn * 60000).toISOString() });
+    if (turn === 1) {
+      // Cold turn 1 should be evicted once turn 6 completes
+      sixTurns.push({ step_index: idx++, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + turn * 60000 + 1000).toISOString(), input_tokens: 100000, cache_read_tokens: 0, output_tokens: 50000 });
+    } else if (turn === 6) {
+      // Multi-step turn counts as ONE turn in the 5-turn window
+      sixTurns.push({ step_index: idx++, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + turn * 60000 + 1000).toISOString(), input_tokens: 5000, cache_read_tokens: 95000, output_tokens: 30000 });
+      sixTurns.push({ step_index: idx++, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + turn * 60000 + 2000).toISOString(), input_tokens: 5000, cache_read_tokens: 95000, output_tokens: 30000 });
+    } else {
+      sixTurns.push({ step_index: idx++, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-xhigh', created_at: new Date(t0 + turn * 60000 + 1000).toISOString(), input_tokens: 10000, cache_read_tokens: 90000, output_tokens: 20000 });
+    }
+  }
+  writeJsonl(tPath, sixTurns);
+  const stSix = analyzeTranscript(tPath, { nowMs: t0 + 400000 });
+  assert.equal(stSix.rollingCacheHitTurns, 5);
+  assert.equal(stSix.rollingCacheReadTokens, 4 * 90000 + 2 * 95000);
+  assert.equal(stSix.rollingCacheUncachedTokens, 4 * 10000 + 2 * 5000);
+  assert.equal(stSix.rollingCacheHitRate, 550000 / 600000);
 });
 
 test('Hook manifest (Stop-only), config v4->v14 migration, and CLI stop hook', () => {
