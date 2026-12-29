@@ -1,24 +1,5 @@
 {
   "context-guard-lifecycle": {
-    "PreInvocation": [
-      {
-        "type": "command",
-        "command": "node ./scripts/pre-invocation.mjs",
-        "timeout": 5
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "run_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ./scripts/pre-tool-use.mjs",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "type": "command",

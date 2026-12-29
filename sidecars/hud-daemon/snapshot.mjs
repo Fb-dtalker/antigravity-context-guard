@@ -88,7 +88,6 @@ export function buildConversationSnapshot(
     turnWorkNetTokens: stats.turnWorkNetTokens || 0,
     turnCacheReadTokens: stats.turnCacheReadTokens || 0,
     turnColdRefillTokens: stats.turnColdRefillTokens || 0,
-    turnNetTokenBudget: Number(effectiveConfig.softTokenBudget?.turnNetTokenBudget) || 400_000,
     isPostCompactEstimate: Boolean(stats.isPostCompactEstimate),
     checkpointUsage: stats.checkpointUsage,
     lastCompactedAtMs: stats.lastCompactedAtMs,

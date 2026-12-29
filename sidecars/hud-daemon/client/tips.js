@@ -26,12 +26,10 @@ function buildMainStatusTipSpec(snap, vm) {
 
   const turnInv = Number(snap.turnInvocations) || 0;
   const turnNet = Number(snap.turnWorkNetTokens) || 0;
-  const turnBudget = Number(snap.turnNetTokenBudget) || 400_000;
   if (turnInv > 0 && turnNet > 0) {
     rows.push({
       k: '本轮净耗',
-      v: `${formatK(turnNet)} / ${formatK(turnBudget)}（${turnInv} 步 · 缓存读 ${formatK(snap.turnCacheReadTokens || 0)}）`,
-      tone: turnNet >= turnBudget * 0.75 ? 'warn' : '',
+      v: `${formatK(turnNet)}（${turnInv} 步 · 缓存读 ${formatK(snap.turnCacheReadTokens || 0)}）`,
     });
   }
 

@@ -42,9 +42,12 @@ foreach ($d in @($TargetRoot, (Join-Path $TargetRoot 'rules'), $DataRoot)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
-foreach ($f in @('package.json', 'hooks.json', 'README.md', 'rules\AGENTS.md')) {
+foreach ($f in @('package.json', 'hooks.json', 'README.md')) {
     Copy-Item -Force (Join-Path $SourceRoot $f) (Join-Path $TargetRoot $f)
 }
+$srcRules = Join-Path $SourceRoot 'rules\AGENTS.md'
+$dstRules = Join-Path $TargetRoot 'rules\AGENTS.md'
+if (Test-Path $srcRules) { Copy-Item -Force $srcRules $dstRules } else { Remove-Item -Force -ErrorAction SilentlyContinue $dstRules }
 
 Sync-CodeTree -SrcDir (Join-Path $SourceRoot 'lib') -DstDir (Join-Path $TargetRoot 'lib') -IncludeExt @('.mjs')
 Sync-CodeTree -SrcDir (Join-Path $SourceRoot 'scripts') -DstDir (Join-Path $TargetRoot 'scripts') -IncludeExt @('.mjs')

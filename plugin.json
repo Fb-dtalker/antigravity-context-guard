@@ -1,6 +1,6 @@
 {
   "name": "context-guard",
-  "displayName": "Context Guard · 缓存与预算守卫",
-  "version": "2.8.1",
-  "description": "Antigravity 缓存与预算守卫。支持按会话独立的 AUTO 三档切换与新会话继承、零切屏原生后台压缩/保活，以及压后/续命回归实测战报。"
+  "displayName": "Context Guard · 缓存守卫",
+  "version": "2.8.4",
+  "description": "Antigravity 上下文缓存守卫。支持按会话独立的 AUTO 三档切换与新会话继承、零切屏原生后台压缩/保活，以及压后/续命回归实测战报。"
 }

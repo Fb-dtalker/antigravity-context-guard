@@ -2,7 +2,7 @@
 
 简体中文 | [English](README_EN.md)
 
-**v2.8.1** · **Zero Dependencies (Node.js ≥ 22)** · **本地回环 · 无外部遥测** · **MIT License**
+**v2.8.4** · **Zero Dependencies (Node.js ≥ 22)** · **本地回环 · 无外部遥测** · **MIT License**
 
 **按会话独立三档守护 + 新会话自动继承上次选择。** 直接点击 HUD 最右侧按钮即可为**当前会话**循环切换：**`AUTO ON`（默认，仅前台保活 + 前后台压缩）→ `AUTOB ON`（同步开启本会话的非激活后台零切屏保活）→ `AUTO OFF`（暂停当前会话自动守护）**。
 - **新会话继承**：新开对话自动继承你上一次点击选择的状态类型并固定到该会话（新建空白页也可直接预设）。
@@ -30,7 +30,7 @@
 ### 其他护栏
 
 1. **规则/插件变更指纹免疫 + 防抖实测 TTL 自适应**：自动扫描 `~/.gemini/config` 下规则与插件 `mtime`，规则修改导致的缓存失效自动归类为「前缀变更」而绝不误缩；真实早冷失需 24h 内 ≥2 次确认才收缩（防止单节点偶发驱逐误杀），且修复了保活触发线阻挡放宽恢复的死锁；提醒默认仅走 HUD 18s 非阻断气泡，不污染聊天流。
-2. **净增量软硬预算 + 脏输出自动拦截**：自动剔除缓存读与首步冷重灌，只盯住本轮真实新增工作消耗（400k 软收敛 / 1M 或 60 步硬熔断防死循环）；`PreToolUse` 自动把 `>200KB` 大文件/锁文件 `Get-Content` 改写为 `-Tail 120`、给裸 `git log -p` 补 `-n 10`、拦截无界 `dir /s` / `tree /f`。
+2. **零打扰运行**：仅挂载静默 `Stop` 钩子做遥测与自适应 TTL 校准，不拦截工具调用、不向模型注入提示词。
 
 ---
 
@@ -144,7 +144,7 @@ npm test
 
 ### 持久化配置参数
 
-配置文件路径：`~/.gemini/antigravity/plugin_data/context-guard/config.json`（schema `v11`，升级保留已校准的 TTL）。按会话的守护档位与新会话默认继承分别保存在同目录的 `auto-prefs.json`、`bg-keepalive-prefs.json` 与 `auto-mode-default.json`。
+配置文件路径：`~/.gemini/antigravity/plugin_data/context-guard/config.json`（schema `v14`，升级保留已校准的 TTL）。按会话的守护档位与新会话默认继承分别保存在同目录的 `auto-prefs.json`、`bg-keepalive-prefs.json` 与 `auto-mode-default.json`。
 
 | 配置节 | 关键参数 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -154,10 +154,7 @@ npm test
 | `idleAutoCompact` | `backgroundDetourEnabled` | `false` | 已停用旧切窗路径 |
 | `backgroundKeeper` | `useAgentApiKeepAlive` | `false` | 不回退至 CLI |
 | `backgroundKeeper` | `rescueHeavyWithOnePing` | `false` | 严格关闭 `≥40%` 重会话保活（仅允许压轻） |
-| `highWaterGuard` | `enabled` / `contextRatioThreshold` | `false` / `0.75` | 聊天流高水位卡片默认关闭（HUD 红条已实时提示；需弹窗可手动开启） |
 | `hud` | `maxKeepWarmPings` / `compactInstruction` | `2` / `""` | `<40%` 最多保活次数；留空 = 压完即停 |
-| `softTokenBudget` | `turnNetTokenBudget` | `400000` | 单轮真实新增净消耗软预算（不含缓存读与冷重灌） |
-| `hardCircuitBreaker` | `maxTurnNetTokens` / `maxInvocationsPerTurn` | `1000000` / `60` | 防止工具死循环的硬熔断空气开关 |
 
 > **可选进阶 · 降前缀提速**：如果你装了较多不常用的重型 MCP/技能插件，可将其保持休眠以显著压缩每轮固定系统前缀，再参考 [examples/dormant-plugins.example.md](examples/dormant-plugins.example.md) 在 `rules/AGENTS.md` 中添加「按需唤醒索引」。
 

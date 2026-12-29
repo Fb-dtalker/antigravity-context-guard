@@ -65,7 +65,7 @@ function renderStatsPanel(el, snap, { onClose, onResetProfile }) {
     ),
     h('div', { class: 'cg-sp-note' }, '口径：压缩按压后下轮实测上下文减幅；保活按续命回归热读扣支出；未继续对话均不计省量。'),
     snap?.hasData && (Number(snap.turnInvocations) || 0) > 0 && h('div', { class: 'cg-sp-turn' },
-      h('span', null, `本轮净耗 ${formatK(snap.turnWorkNetTokens || 0)} / ${formatK(snap.turnNetTokenBudget || 400000)}`),
+      h('span', null, `本轮净耗 ${formatK(snap.turnWorkNetTokens || 0)}`),
       h('span', null, `${snap.turnInvocations} 步 · 缓存读 ${formatK(snap.turnCacheReadTokens || 0)}`),
     ),
     profiles.length > 0 && h('div', { class: 'cg-sp-sec' },
